@@ -94,6 +94,13 @@
 - ⑥b 預先發現：setAppSetting 值型別不含物件，寫入需比照 setOfficialBuildTrust 直接 pool.query $2::jsonb。
 - 主代理獨立驗證：掃描零命中；typecheck 0；agent-bridge 467（+10）；agent-service-hermes 12＋hermes-tool-policy 8 全綠；settings-repository 3 通過 20 環境性跳過無退步。
 
+## 2026-12-10 階段⑥c＋⑥b：Hermes 工具限制閉環（⑥c 管理端實測＋commit db6524c ⑥b UI）
+
+- ⑥c（管理端，非 commit）：fork profile line-enterprise-ai 內 MCP 候選池確認七庫齊備（農藥五庫＋北農蔬果＋糧價；另有 telemetry shared_metrics=off）；config 追加 agent.disabled_toolsets 封頂 [terminal,browser,computer_use,delegation,memory,session_search,cronjob,connections,skills,file]。實證：封頂後 session 中 terminal 不存在（tool_search 無結果、tool_describe 明確拒絕）；execute_code python kernel 的 subprocess 類呼叫被 unattended 核准門 BLOCKED（「execute_code runs arbitrary local Python (including subprocess calls…)」）——封頂＋白名單＋核准門三層皆生效。
+- ⑥b：IPC 六處慣例全齊（ipc-actions／contracts request＋result／preload／ipc-dispatch settings.ts handler／四語言 18 鍵／Settings.tsx:616 掛卡片）；寫入路徑 settings.setHermesToolPolicy 走 pool.query jsonb UPSERT；壞輸入（空／超限／壞名）domain error 且不寫入；handler 不呼叫 publishSnapshot（比照 setAgentResidentLimits：政策只影響未來執行）。
+- 主代理獨立驗證：掃描零命中；typecheck 0；agent-bridge 467 維持；新 dispatch 6＋卡片 4＋Settings 批 96；App＋AgentResidentSettings 247＋3 既有跳過；desktop-i18n.test 6 失敗與 ④c 已證實的既有集合同名同因（硬編碼 747 指紋過時），非新增回歸——該檔清理屬既有技術債，處置留待使用者裁決。
+- 待辦：重建 dist＋重啟 app 讓卡片上線；DB 閘門測試需可丟棄 DB 環境才跑（已就緒）。
+
 ## 已知缺口（後續包，本輪未做）
 
 - **judge()（包3 已修，commit 1c439ac）**：對 hermes 的 judge 呼叫在 `judge()` 早退 `HERMES_JUDGE_UNSUPPORTED`（在任何 spawn／resolve 之前）。實證依據：Hermes CLI v0.23.6 無真正零工具模式（`-t ''` 落回預設 toolsets、無空／none toolset、`--safe-mode` 保留內建工具），而 judge 契約核心是「零工具」；呼叫端（附件分類、todo judge、turn-review）對 reject 一律安全收斂（不回覆／todo 留 open）。hermes 聊天室的判斷呼叫目前為安全拒絕；若未來 Hermes 提供真正零工具模式，再審實行 hermesJudgeArguments。
