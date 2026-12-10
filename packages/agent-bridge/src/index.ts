@@ -366,6 +366,13 @@ export class AgentCliBridge {
     if(this.options.enabled===false) throw new Error('Agent support is disabled');
     // An AGY judge call is one ACP run (no MCP, every permission request refused). It never runs another provider in its place.
     if(input.provider==='agy') return this.judgeAgy(input);
+    // A Hermes judge call fails fast, before any file system work or process spawn: the Hermes CLI has no way to run a
+    // truly tool-less turn (`-t ''` falls back to the default toolsets, there is no empty/`none` toolset, and
+    // `--safe-mode` only drops plugins, MCP servers and rule files — built-in file and terminal tools stay on).
+    // The judge contract is "no tools at all" (the Claude judge passes `--tools ''`, the AGY judge refuses every
+    // permission request), and the judge prompt carries LINE user content, so a tool-capable Hermes run would make
+    // the judge a possible source of authority. The callers already treat a rejected judge as "do not reply".
+    if(input.provider==='hermes') throw new Error('Judge failed: HERMES_JUDGE_UNSUPPORTED');
     if(input.resumeSessionId!==undefined && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/.test(input.resumeSessionId)) throw new Error('Invalid judge session');
     const workspace=await realpath(input.workspacePath);
     if(!(await stat(workspace)).isDirectory()) throw new Error('Judge workspace is not a directory');

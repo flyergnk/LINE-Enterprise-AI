@@ -6,7 +6,7 @@ import {cleanup,fixtures,temporaryDirectory} from './test-support.js';
 let root:string;
 beforeEach(async()=>{root=await temporaryDirectory();});
 afterEach(async()=>{await cleanup(root);});
-const judgeRequest=(provider:'claude'|'codex',extra:Partial<JudgeRequest>={}):JudgeRequest=>({provider,prompt:'new messages',systemPrompt:'You are a judge.',workspacePath:root,...extra});
+const judgeRequest=(provider:'claude'|'codex'|'hermes',extra:Partial<JudgeRequest>={}):JudgeRequest=>({provider,prompt:'new messages',systemPrompt:'You are a judge.',workspacePath:root,...extra});
 const bridge=(provider:'claude'|'codex',scenario='echo')=>new AgentCliBridge({enabled:true,workspaceRoots:[],runner:new NodeProcessRunner(),
   resolver:{resolve:async()=>({file:process.execPath,prefixArgs:[join(fixtures,'bridge-cli.cjs'),provider,scenario],version:provider==='codex'?'0.144.5':'2.1.295',kind:'native'})}});
 
@@ -45,5 +45,23 @@ describe('AgentCliBridge.judge',()=>{
     await expect(bridge('claude','malformed').judge(judgeRequest('claude'))).rejects.toThrow();
     await expect(bridge('claude','nonzero').judge(judgeRequest('claude'))).rejects.toThrow();
     await expect(bridge('claude').judge(judgeRequest('claude',{resumeSessionId:'bad id;'}))).rejects.toThrow();
+  });
+  it('refuses a hermes judge call before any spawn: the Hermes CLI cannot run a tool-less turn',async()=>{
+    // The Hermes CLI has no truly tool-less mode (-t '' falls back to the default toolsets, --safe-mode keeps the
+    // built-in file and terminal tools), and the judge contract is "no tools at all". The bridge must fail fast with
+    // HERMES_JUDGE_UNSUPPORTED instead of running hermes.exe with Claude's judge arguments and parsing it as Claude
+    // events — the old defect. A runner that throws on start proves no process is spawned, and a resolver that
+    // records its calls proves nothing is resolved either.
+    let spawned=0;
+    const resolved:string[]=[];
+    const refusing=new AgentCliBridge({enabled:true,workspaceRoots:[],
+      runner:{start(){spawned++;throw new Error('must not spawn for a hermes judge');}},
+      resolver:{resolve:async provider=>{resolved.push(provider);throw new Error('must not resolve for a hermes judge');}}});
+    await expect(refusing.judge(judgeRequest('hermes'))).rejects.toThrow('HERMES_JUDGE_UNSUPPORTED');
+    // Also with a resume id and a managed account: the refusal comes first, never a fallback to another provider.
+    await expect(refusing.judge(judgeRequest('hermes',{resumeSessionId:'local-abc'}))).rejects.toThrow('HERMES_JUDGE_UNSUPPORTED');
+    await expect(refusing.judge(judgeRequest('hermes',{account:{id:'hermes',kind:'managed'}}))).rejects.toThrow('HERMES_JUDGE_UNSUPPORTED');
+    expect(spawned).toBe(0);
+    expect(resolved).toEqual([]);
   });
 });
