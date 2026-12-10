@@ -94,6 +94,15 @@ database('conversation settings repository', () => {
     await expect(repository.getAppSetting('official_line_build_trust')).rejects.toThrow('App setting not allowed');
   });
 
+  // Stage 6a: the Hermes tool whitelist policy row is read through the generic whitelist (the read side lives in the
+  // desktop service, hermes-tool-policy.ts); the settings UI (stage 6b) adds the write path later.
+  it('reads the Hermes tool policy row through the generic whitelist', async () => {
+    expect(await repository.getAppSetting('hermes_tool_policy')).toBeNull();
+    await pool.query(`INSERT INTO app_settings (key, value) VALUES ('hermes_tool_policy', '{"toolsets":["terminal","file"]}'::jsonb)
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
+    expect(await repository.getAppSetting('hermes_tool_policy')).toEqual({ toolsets: ['terminal', 'file'] });
+  });
+
   it('gives the default download bridge intervals, saves valid ones and falls back to the defaults for an invalid row', async () => {
     expect(await repository.getExternalBridgeDownloadIntervals()).toEqual(DEFAULT_DOWNLOAD_BRIDGE_INTERVALS);
     const custom = { image: { minSeconds: 0, maxSeconds: 0 }, file: { minSeconds: 5, maxSeconds: 600 } };

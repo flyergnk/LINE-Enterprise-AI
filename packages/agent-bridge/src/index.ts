@@ -665,8 +665,9 @@ export class AgentCliBridge {
       const hookOptions=codexHook?{permissionHook:{runtime:codexHook.runtime,script:codexHook.script}}:{};
       // The one-shot arguments of the provider: Codex, Hermes or Claude. A Hermes job follows the Codex one-shot
       // model: one `hermes chat` run per job, a multi-turn job resumes the stored session with `--resume`.
+      // Stage 6a: the Hermes tool whitelist of the run request (hermesToolsets) becomes the CLI `-t` hard whitelist.
       const providerArguments=executionRequest.provider==='codex'?codexArguments(executionRequest,workspace,hookOptions)
-        :executionRequest.provider==='hermes'?hermesArguments(executionRequest)
+        :executionRequest.provider==='hermes'?hermesArguments(executionRequest,executionRequest.hermesToolsets!==undefined?{toolsets:executionRequest.hermesToolsets}:{})
         :this.spillClaude(claudeArguments(executionRequest,{toolHook:this.claudeToolHook()}));
       const child=this.runner.start({
         ...(Object.keys(accountEnv).length?{accountEnv}:{}),

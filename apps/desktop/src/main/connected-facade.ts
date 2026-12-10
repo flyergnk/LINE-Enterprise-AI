@@ -46,6 +46,7 @@ import { ProviderFailoverProbe } from './services/provider-failover-probe.js';
 import type { AgentUpgradeNotice } from './services/agent-upgrade-notice.js';
 import { AgentWorkerService } from './services/agent-worker-service.js';
 import { AgentService, type AgentFailover, type AgentRunner, type ConversationTurnsPort, type InternalMcpLauncher } from './services/agent-service.js';
+import { readHermesToolPolicy } from './services/hermes-tool-policy.js';
 import { AgentScheduleService } from './services/agent-schedule-service.js';
 import { AgentTaskService } from './services/agent-task-service.js';
 import { FreeModeService } from './services/free-mode-service.js';
@@ -1524,6 +1525,9 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
       replyPlan,
       // Segment mode (spec 14): the setting is read once per job; the runner reads the points and the text of a supplement message.
       segmentMode: () => settings.getConversationSegmentMode(),
+      // Stage 6a: the Hermes tool whitelist policy row (app_settings hermes_tool_policy), read once per Hermes job.
+      // A missing or invalid row falls back to the built-in defaults inside the service (hermes-tool-policy.ts).
+      readHermesToolPolicy: () => readHermesToolPolicy(settings),
       segmentItems: new ConversationReplyItemsRepository(options.pool),
       itemSourceText: async (accountId, messageId) => (await messages.loadTurnMessageContents(accountId, [messageId]))[0]?.text ?? null,
       // The Turn review: writes the Dialogue State after a completed direct-chat Turn and finds the points that the reply did not answer.

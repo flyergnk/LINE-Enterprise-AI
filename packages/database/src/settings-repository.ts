@@ -69,7 +69,7 @@ export function resolveMemoryThresholds(raw: Readonly<Record<string, unknown>>):
   return { ...(duplicate === undefined ? {} : { duplicateThreshold: duplicate }), ...(margin === undefined ? {} : { vectorMinMargin: margin }) };
 }
 
-const appSettingKeys = new Set([MEMORY_DUPLICATE_THRESHOLD_KEY, MEMORY_VECTOR_MIN_MARGIN_KEY, 'default_provider', 'workspace_path', 'attachment_root', 'attachment_auto_attempt_limit', 'show_agent_status_markers', 'agent_status_icons', 'agent_status_rotation_interval_seconds', 'manual_unsend_window', 'agent_persona_description', 'agent_persona_liveliness', AGENT_AUTO_FAILOVER_KEY, CONVERSATION_SEGMENT_MODE_KEY, ...AGENT_RUNTIME_SETTING_KEYS]);
+const appSettingKeys = new Set([MEMORY_DUPLICATE_THRESHOLD_KEY, MEMORY_VECTOR_MIN_MARGIN_KEY, 'default_provider', 'workspace_path', 'attachment_root', 'attachment_auto_attempt_limit', 'show_agent_status_markers', 'agent_status_icons', 'agent_status_rotation_interval_seconds', 'manual_unsend_window', 'agent_persona_description', 'agent_persona_liveliness', 'hermes_tool_policy', AGENT_AUTO_FAILOVER_KEY, CONVERSATION_SEGMENT_MODE_KEY, ...AGENT_RUNTIME_SETTING_KEYS]);
 
 export type ConversationSettings = { attachmentAutoAttemptLimit: number; showAgentStatusMarkers: boolean; agentStatusIcons: AgentStatusIcons; agentStatusRotationIntervalSeconds: number };
 

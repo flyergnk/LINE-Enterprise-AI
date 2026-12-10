@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentEvent, AgentRunRequest, WritableConversationKey } from '@line-agent/contracts';
+import type { AgentEvent, AgentRunRequest, SafeDiagnostic, WritableConversationKey } from '@line-agent/contracts';
 import type { AgentRepository, PendingFailureInput, RouteDecision } from '@line-agent/database';
 import { AgentService, RESIDENT_TURN_TIMEOUT_MS, type AgentAccountSources, type AgentFailover, type AgentRunner, type InternalMcpLauncher } from './agent-service.js';
 import { fullToolsEnvironment } from './agent-service-test-support.js';
 
 // Stage 3 package 2: the dispatch routing of a Hermes job. A Hermes job runs on the one-shot path like a Codex job, never on a
 // resident process, and a failure of it ends the job safely: no routing, no pending turn row, no continuation on another provider.
+// Stage 6a: the Hermes tool whitelist — the service reads the policy row once per job (resolver injection, the same pattern as
+// the segment mode) and sends the toolset list in the run request; the bridge applies it as the CLI `-t` hard whitelist.
 // The fake harness follows agent-service-failover.test.ts; no real Hermes process is started and no %LOCALAPPDATA% is touched.
 
 const key: WritableConversationKey = { accountId: 'a', chatType: 'direct', chatId: 'c' };
@@ -16,7 +18,7 @@ const rows: Record<string, { sourceId: string; kind: 'system' | 'managed' }> = {
 type RunCall = { request: AgentRunRequest; options: { timeoutMs?: number; systemPrompt?: string; judge?: boolean } | undefined };
 
 function fixture(input: { provider?: 'hermes' | 'claude'; sourceType?: 'line' | 'schedule'; events?: () => AsyncGenerator<AgentEvent>;
-  decision?: RouteDecision; enabled?: boolean; timeoutMs?: number } = {}) {
+  decision?: RouteDecision; enabled?: boolean; timeoutMs?: number; readToolPolicy?: () => Promise<unknown> } = {}) {
   const provider = input.provider ?? 'hermes';
   const sourceType = input.sourceType ?? 'line';
   const line = sourceType === 'line';
@@ -29,6 +31,8 @@ function fixture(input: { provider?: 'hermes' | 'claude'; sourceType?: 'line' | 
   const failed: string[] = [];
   const applyCalls: unknown[] = [];
   const binds: string[] = [];
+  // Stage 6a: the service diagnostics (the policy fallback reasons land here; the fake harness collects them).
+  const diagnostics: SafeDiagnostic[] = [];
   const repository = {
     async claimNext() { if (claimed >= 1) return null; claimed += 1; return makeJob(claimed); },
     async getJob() { return makeJob(claimed); },
@@ -101,10 +105,11 @@ function fixture(input: { provider?: 'hermes' | 'claude'; sourceType?: 'line' | 
     turns: { store: turnStore },
   };
   const service = new AgentService(repository as unknown as AgentRepository, { current: async () => 'C:\\trusted' }, bridge, undefined, undefined,
-    1, 30_000, 5_000, 1, undefined, undefined, undefined, launcher, fullToolsEnvironment, undefined, undefined, undefined,
-    { accountSources, failover, ...(input.timeoutMs !== undefined ? { residentTurnTimeoutMs: input.timeoutMs } : {}) });
+    1, 30_000, 5_000, 1, undefined, undefined, undefined, launcher, fullToolsEnvironment, (diagnostic) => { diagnostics.push(diagnostic); }, undefined, undefined,
+    { accountSources, failover, ...(input.timeoutMs !== undefined ? { residentTurnTimeoutMs: input.timeoutMs } : {}),
+      ...(input.readToolPolicy !== undefined ? { readHermesToolPolicy: input.readToolPolicy } : {}) });
   const kickKey = line ? key : { accountId: null, chatType: 'schedule', chatId: null } as unknown as WritableConversationKey;
-  return { service, runs, residentCalls, appended, completed, failed, applyCalls, binds, routed, recorded, exhausted, notices, defaultCalls, storeCalls, kickKey };
+  return { service, runs, residentCalls, appended, completed, failed, applyCalls, binds, routed, recorded, exhausted, notices, defaultCalls, storeCalls, diagnostics, kickKey };
 }
 
 async function run(f: ReturnType<typeof fixture>): Promise<void> {
@@ -208,5 +213,62 @@ describe('AgentService Hermes dispatch (stage 3 package 2)', () => {
     expect(f.residentCalls[0]!.account).toEqual({ id: 'claude', kind: 'system' });
     // A Claude job opens its turn lifecycle: the supersede call reaches the store.
     expect(f.storeCalls).toContain('supersedeMatching');
+  });
+
+  // Stage 6a: the Hermes tool whitelist is an app policy (app_settings hermes_tool_policy). The service reads the row
+  // once per job through the injected resolver and sends the toolset list in the run request; the bridge applies it
+  // as the CLI `-t` hard whitelist. A missing or invalid row falls back to the built-in defaults with a fixed-code
+  // diagnostic; the stored list content is never logged.
+
+  it('sends the built-in toolset defaults when the policy row is missing (stage 6a)', async () => {
+    const f = fixture({ readToolPolicy: async () => null });
+    await run(f);
+    expect(f.runs[0]!.request.hermesToolsets).toEqual(['code_execution', 'todo', 'clarify']);
+    expect(f.diagnostics).toEqual([]);
+    expect(f.completed).toEqual(['job-1']);
+  });
+
+  it('sends the built-in toolset defaults when no policy resolver is wired', async () => {
+    const f = fixture();
+    await run(f);
+    expect(f.runs[0]!.request.hermesToolsets).toEqual(['code_execution', 'todo', 'clarify']);
+    expect(f.diagnostics).toEqual([]);
+  });
+
+  it('sends the configured toolset list when the policy row is valid', async () => {
+    const f = fixture({ readToolPolicy: async () => ({ toolsets: ['terminal', 'file', 'mcp-agri_data'] }) });
+    await run(f);
+    expect(f.runs[0]!.request.hermesToolsets).toEqual(['terminal', 'file', 'mcp-agri_data']);
+    expect(f.diagnostics).toEqual([]);
+  });
+
+  it('falls back to the defaults and reports the reason when the stored policy row is invalid', async () => {
+    const invalid: Array<[string, unknown]> = [
+      ['an empty list', { toolsets: [] }],
+      ['an invalid toolset name', { toolsets: ['Terminal'] }],
+      ['a toolsets field that is not an array', { toolsets: 'terminal' }],
+      ['more names than the limit', { toolsets: Array.from({ length: 25 }, (_unused, index) => `tool_${index}`) }],
+      ['a row without the toolsets field', { nope: true }],
+      ['a row that is not an object', ['terminal']],
+    ];
+    for (const [label, policy] of invalid) {
+      const f = fixture({ readToolPolicy: async () => policy });
+      await run(f);
+      expect(f.runs[0]!.request.hermesToolsets, label).toEqual(['code_execution', 'todo', 'clarify']);
+      // The diagnostic carries the reason code only, never the stored list content.
+      expect(f.diagnostics, label).toHaveLength(1);
+      expect(f.diagnostics[0]!.detail, label).toMatch(/^code:HERMES_TOOL_POLICY_INVALID/);
+      expect(f.diagnostics[0]!.stage, label).toBe('prepare');
+      expect(f.completed, label).toEqual(['job-1']);
+    }
+  });
+
+  it('reports a policy read failure and keeps the job on the built-in defaults', async () => {
+    const f = fixture({ readToolPolicy: async () => { throw new Error('the settings row could not be read'); } });
+    await run(f);
+    expect(f.runs[0]!.request.hermesToolsets).toEqual(['code_execution', 'todo', 'clarify']);
+    expect(f.completed).toEqual(['job-1']);
+    expect(f.diagnostics).toHaveLength(1);
+    expect(f.diagnostics[0]!.detail).toBe('code:HERMES_TOOL_POLICY_READ_FAILED');
   });
 });

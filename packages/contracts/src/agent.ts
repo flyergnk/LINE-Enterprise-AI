@@ -75,6 +75,14 @@ export const AgentStoredAttachmentSchema = AgentAttachmentSummarySchema.extend({
 });
 export type AgentStoredAttachment = z.infer<typeof AgentStoredAttachmentSchema>;
 
+/**
+ * The toolset name form of the Hermes CLI `-t` whitelist: a lowercase letter first, then lowercase letters, digits,
+ * dashes or underscores, at most 64 characters in total. An MCP server toolset uses the `mcp-<server>` form.
+ */
+export const HERMES_TOOLSET_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
+/** The maximum number of toolset names of one Hermes run (the `-t` whitelist). */
+export const HERMES_TOOLSET_LIMIT = 24;
+
 export const AgentRunRequestSchema = z.strictObject({
   jobId: IdSchema,
   provider: AgentProviderSchema,
@@ -91,6 +99,11 @@ export const AgentRunRequestSchema = z.strictObject({
   mcp: AgentMcpLaunchSchema.optional(),
   /** Main-resolved extra MCP servers and built-in tool additions; present only for jobs whose durable principal is eligible. */
   extensions: AgentRunExtensionsSchema.optional(),
+  /**
+   * Hermes-only (stage 6a): the toolset whitelist of the run; the bridge applies it as the CLI `-t` hard whitelist.
+   * Other providers never read it. The name form and the count limit are re-validated by hermesArguments at launch.
+   */
+  hermesToolsets: z.array(z.string().regex(HERMES_TOOLSET_NAME_PATTERN)).max(HERMES_TOOLSET_LIMIT).optional(),
   /** Account source of the run. Absent = the system source (the CLI default home). */
   account: z.strictObject({ id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), kind: z.enum(['system', 'managed']) }).optional(),
 });

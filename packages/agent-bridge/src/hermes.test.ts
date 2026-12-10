@@ -57,6 +57,37 @@ describe('hermesArguments',()=>{
     expect(args.slice(0,3)).toEqual(['-p','other-profile','chat']);
     expect(args.slice(-2)).toEqual(['--max-turns','5']);
   });
+  // Stage 6a: the app tool whitelist policy becomes the CLI `-t` hard whitelist: only the listed toolsets exist in
+  // the session. An empty value is falsy on the CLI side and would fall back to its defaults, so it is never emitted.
+  it('appends the toolset whitelist as -t',()=>{
+    const args=hermesArguments(hermesRequest(root),{toolsets:['code_execution','todo','clarify']});
+    expect(args).toEqual(['-p','line-enterprise-ai','chat','-q','Hello','--format','stream-json','--source','tool','-t','code_execution,todo,clarify']);
+  });
+  it('accepts an mcp- toolset name and the longest valid name',()=>{
+    const name=`a${'b'.repeat(63)}`;// 64 characters: the longest name the pattern allows
+    const args=hermesArguments(hermesRequest(root),{toolsets:['terminal','mcp-agri_data',name]});
+    expect(args.at(-2)).toBe('-t');
+    expect(args.at(-1)).toBe(['terminal','mcp-agri_data',name].join(','));
+  });
+  it('sends no -t flag when the toolset list is absent or empty',()=>{
+    expect(hermesArguments(hermesRequest(root),{})).not.toContain('-t');
+    expect(hermesArguments(hermesRequest(root),{toolsets:[]})).not.toContain('-t');
+    expect(hermesArguments(hermesRequest(root))).not.toContain('-t');
+  });
+  it.each([
+    ['an uppercase name','Terminal'],
+    ['a leading digit','1terminal'],
+    ['a dot','tool.name'],
+    ['a space','tool name'],
+    ['an empty name',''],
+    ['a name over 64 characters','a'.repeat(65)],
+  ])('rejects the whole batch for %s',(_label,name)=>{
+    expect(()=>hermesArguments(hermesRequest(root),{toolsets:['terminal',name]})).toThrow(/Invalid Hermes toolset name/);
+  });
+  it('rejects a whitelist over the name limit',()=>{
+    const toolsets=Array.from({length:25},(_unused,index)=>`tool_${index}`);
+    expect(()=>hermesArguments(hermesRequest(root),{toolsets})).toThrow(/exceeds 24/);
+  });
 });
 
 describe('Hermes executable resolution',()=>{

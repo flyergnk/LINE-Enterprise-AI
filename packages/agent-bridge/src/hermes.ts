@@ -1,4 +1,4 @@
-import type {AgentEvent,AgentRunRequest} from '@line-agent/contracts';
+import { HERMES_TOOLSET_LIMIT, HERMES_TOOLSET_NAME_PATTERN, type AgentEvent, type AgentRunRequest } from '@line-agent/contracts';
 import {asIdentifier,asObject,asText} from './jsonl.js';
 import {classifyProviderFailure,providerMessage} from './failure.js';
 
@@ -16,6 +16,9 @@ import {classifyProviderFailure,providerMessage} from './failure.js';
  * - `-q <query>` and `--query-file <path>` are mutually exclusive; `--query-file -` reads the whole query from
  *   stdin verbatim, so quotes, `$(...)` and backticks survive (the same stdin approach as a Codex run).
  * - `--source tool` keeps app jobs out of the user's session list.
+ * - `-t <names>` (a comma-separated list) enables only the listed toolsets: a toolset that is not listed does not
+ *   exist in the session. An empty value is falsy and falls back to the CLI defaults, so an empty whitelist is never
+ *   emitted (stage 6a, the app tool whitelist policy).
  * - This CLI version has no `--run-budget` option and `--usage-file` is a `-z` oneshot flag (not valid on
  *   `chat`), so neither is emitted here. The wall-clock ceiling belongs to the app-layer runner terminating the
  *   process; a Hermes-side ceiling would be `--max-turns <N>` (reserved extension point below).
@@ -35,6 +38,13 @@ export interface HermesArgumentsOptions {
   profile?:string;
   /** `--max-turns <N>`: a Hermes-side turn ceiling. Omitted when undefined; the wall-clock ceiling belongs to the runner. */
   maxTurns?:number;
+  /**
+   * Stage 6a: the toolset whitelist of the run (`-t <names>`): only the listed toolsets exist in the session.
+   * An empty value is falsy on the CLI side and would fall back to its defaults, so an empty list is never emitted;
+   * an absent list means "no whitelist" and the CLI defaults apply. Every name is re-validated here: the run request
+   * is main-resolved content, but the CLI arguments are the last gate before the process starts.
+   */
+  toolsets?:string[];
 }
 
 /** The one-shot arguments of a Hermes run. The prompt rides the command line (`-q`) or stdin (`--query-file -`). */
@@ -48,6 +58,15 @@ export function hermesArguments(request:AgentRunRequest,options:HermesArgumentsO
   if(HERMES_STDIN_QUERY_FORCED.test(prompt)||prompt.length>HERMES_INLINE_QUERY_MAX_CHARS||prompt.startsWith('-')) args.push('--query-file','-');
   else args.push('-q',prompt);
   args.push('--format','stream-json','--source',HERMES_SOURCE);
+  // Stage 6a: the tool whitelist becomes the `-t` hard whitelist. An empty list is never sent: an empty `-t` value is
+  // falsy on the CLI side and silently falls back to the default toolsets. One bad name rejects the whole batch.
+  if(options.toolsets!==undefined&&options.toolsets.length>0){
+    if(options.toolsets.length>HERMES_TOOLSET_LIMIT) throw new Error(`Too many Hermes toolsets: ${options.toolsets.length} exceeds ${HERMES_TOOLSET_LIMIT}`);
+    for(const name of options.toolsets){
+      if(!HERMES_TOOLSET_NAME_PATTERN.test(name)) throw new Error(`Invalid Hermes toolset name: ${JSON.stringify(name)}`);
+    }
+    args.push('-t',options.toolsets.join(','));
+  }
   if(options.maxTurns!==undefined) args.push('--max-turns',String(options.maxTurns));
   return args;
 }

@@ -27,6 +27,7 @@ import { formatSpeakerBlock } from './speaker-block.js';
 import { AgentFailoverTurns, ALL_SOURCES_EXHAUSTED_TEXT, NO_AVAILABLE_SOURCE_TEXT, type FailoverTurnContext, type FailoverTurnStore } from './agent-failover-turns.js';
 import { renderReplanPrompt, STALLED_TURN_LINE } from './conversation/turn-prompt.js';
 import { executeMemoryCommand, type MemoryCommand } from './memory-command.js';
+import { HERMES_DEFAULT_TOOLSETS, HERMES_TOOL_POLICY_INVALID_CODES, hermesToolPolicyError, resolveHermesToolPolicy } from './hermes-tool-policy.js';
 /** Plan texts T6 and T7 (CliTalkAgent ChatAvailabilityCode user messages); defined in agent-failover-turns.ts. */
 export { ALL_SOURCES_EXHAUSTED_TEXT, NO_AVAILABLE_SOURCE_TEXT };
 /** The tool policy of a distill run: read only, no file tool, no web tool, no approval prompt. */
@@ -281,6 +282,11 @@ export interface AgentServiceResidentOptions {
   segmentItems?: SegmentRunnerDeps['items'];
   /** The full text of the message that a supplement point came from (segment mode). */
   itemSourceText?: (accountId: string, messageId: string) => Promise<string | null>;
+  /**
+   * Stage 6a: read the Hermes tool whitelist policy row (app_settings hermes_tool_policy) once per Hermes job.
+   * Absent (or a throw) counts as missing: the built-in defaults run; a throw reports a fixed-code diagnostic.
+   */
+  readHermesToolPolicy?: () => Promise<unknown>;
 }
 
 /** One job of a conversation Turn, as the Session side needs it. */
@@ -820,6 +826,24 @@ export class AgentService {
 
   private reportFailure(stage: SafeDiagnostic['stage'], error?: unknown, jobId?: string): void {
     try { this.onDiagnostic?.(diagnosticFailure('agent', stage, error), jobId); } catch { /* Observation cannot change durable job state. */ }
+  }
+
+  /**
+   * Stage 6a: the Hermes tool whitelist of one job (the app_settings policy `hermes_tool_policy`, read once per job).
+   * A missing or invalid row falls back to the built-in defaults and reports a fixed-code diagnostic; the stored list
+   * content is never logged — the diagnostic detail is a controlled enumeration (see hermes-tool-policy.ts).
+   */
+  private async resolveHermesToolsetsForJob(job: ClaimedAgentJob): Promise<string[]> {
+    let raw: unknown;
+    try {
+      raw = this.residentOptions.readHermesToolPolicy ? await this.residentOptions.readHermesToolPolicy() : null;
+    } catch (error) {
+      this.reportFailure('prepare', hermesToolPolicyError(HERMES_TOOL_POLICY_INVALID_CODES.read), job.jobId);
+      return [...HERMES_DEFAULT_TOOLSETS];
+    }
+    const resolution = resolveHermesToolPolicy(raw);
+    if (resolution.invalid) this.reportFailure('prepare', hermesToolPolicyError(HERMES_TOOL_POLICY_INVALID_CODES[resolution.invalid]), job.jobId);
+    return resolution.toolsets;
   }
 
   /** True when a resident key has a completed LINE job to deliver an autonomous reply to. */
@@ -2166,7 +2190,9 @@ export class AgentService {
         const request: AgentRunRequest = { jobId: job.jobId, provider: job.provider, source, prompt: effectivePrompt,
           workspacePath: plan.workspacePath, tools: plan.tools, account, ...(plan.extensions ? { extensions: plan.extensions } : {}),
           ...(sessionGeneration === job.generation && resume?.generation === job.generation ? { resumeSessionId: resume.externalSessionId } : {}),
-          ...(taskSession?.externalSessionId ? { resumeSessionId: taskSession.externalSessionId } : {}) };
+          ...(taskSession?.externalSessionId ? { resumeSessionId: taskSession.externalSessionId } : {}),
+          // Stage 6a: a Hermes job carries its tool whitelist (the app_settings policy hermes_tool_policy); other providers never read it.
+          ...(job.provider === 'hermes' ? { hermesToolsets: await this.resolveHermesToolsetsForJob(job) } : {}) };
 
         const current = await this.agents.getJob(job.jobId);
         // The job's own state decides, never the chat hold (`stopping` only stops new claims): the database status, and the cancellation mark.
