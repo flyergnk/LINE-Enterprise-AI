@@ -77,6 +77,14 @@
 - 掃描注記：BAD 碼點 0x72B6「状」在 ja 文案檔為 legitimately 日文「状態」——ja/ko 文案檔掃描需排除共用 CJK 字（zh-TW 檔照舊零簡體，本次 zh-TW 行逐字驗證為「狀態」U+72C0）。
 - 主代理獨立驗證：typecheck 0；agent-bridge 451 維持；App.test＋Agents.test 246 通過 3 既有跳過 0 失敗；ja 命中確認為共用字誤報。
 
+## 2026-12-10 上游 v1.0.550 併入（commit fa420a6）
+
+- 使用者指名上游新版有針對「CLI 來源不可用」情境的修改。merge-base＝v1.0.541 原 hash，乾淨 3-way；備份分支 backup-before-merge-550＋bundle（backup-before-merge-550-20261210.bundle，verify 通過）先行。
+- 衝突僅 2 檔：line-service.ts（保留 THREAD_ROUTE_TYPES 上游新結構＋our providerLabel Hermes 分支；applyAgentCommand 採上游 ReplyConversationKey 型別＋our hermes 註解）、agent-bridge index.ts（匯出行 union：上游 agy 擴充匯出＋our hermes 匯出）。
+- 語意更新：trigger-router 一次性 `/agent <provider> <text>` 前綴 → providerPinned: true（provider-failover-service：pinned job 直接偏好該 provider）。our「/agent hermes」測試預期同步補 providerPinned 欄位。一次性前綴 regex 保留 our hermes 擴充（codex|claude|agy|hermes）。
+- 新 migration 180_community_thread／181_agent_job_provider_pinned／182_external_observation_native_chat_index：逐一審為非破壞性（僅 ADD COLUMN DEFAULT false、chat_type CHECK 放寬加 'thread'、CREATE INDEX IF NOT EXISTS）；180 與 our 180_hermes_provider 以檔名為主鍵不衝突。重啟 app 即套用。
+- 驗證：typecheck 0；agent-bridge 457（451＋上游 6 新 AGY 測試）；trigger-router 71；line-service／agent-service-hermes／provider-failover 綠；④ UI 109；App／Schedules／Agents／health 314＋1 負載性失敗單檔重跑通過（既有分類規則）。
+
 ## 已知缺口（後續包，本輪未做）
 
 - **judge()（包3 已修，commit 1c439ac）**：對 hermes 的 judge 呼叫在 `judge()` 早退 `HERMES_JUDGE_UNSUPPORTED`（在任何 spawn／resolve 之前）。實證依據：Hermes CLI v0.23.6 無真正零工具模式（`-t ''` 落回預設 toolsets、無空／none toolset、`--safe-mode` 保留內建工具），而 judge 契約核心是「零工具」；呼叫端（附件分類、todo judge、turn-review）對 reject 一律安全收斂（不回覆／todo 留 open）。hermes 聊天室的判斷呼叫目前為安全拒絕；若未來 Hermes 提供真正零工具模式，再審實行 hermesJudgeArguments。
