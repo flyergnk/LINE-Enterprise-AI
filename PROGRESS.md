@@ -32,10 +32,29 @@
 - `index.ts`：`run()` 於 hermes 改用 `HermesEvents`。假樁新增 split（半行切分）與 truncated（斷尾）場景；`hermes.test.ts` 17→30 項。
 - 主代理獨立驗證：typecheck 全綠；agent-bridge 25 檔／441 測試通過（淨增 13）；git diff --check 通過；261 新增行遮罩零命中、47 個唯一 CJK 字元逐字為繁中。全庫 vitest 44 項失敗經分類皆既有／環境性（DB 閘門、symlink EPERM、toISOString 缺陷、正則漂移），agent-workspace 以乾淨 HEAD 重跑證實與本次無關。
 
-## 待裁決（2026-12-10，裁決前不動工）
+## 裁決記錄（2026-12-10）：選定路線 2 provider 接入（階段③），C 線試跑暫緩
 
-下一步優先順序（使用者逾時未選，選項與影響如下）：
+使用者裁決：「那我要第 2 條路 provider 接入的路線」。實作與測試按小包裝派子代理（一包一個範圍、一包一個 commit），主代理獨立驗證後 commit。
 
-1. 先排 C 線試跑（建議）：建 `line-enterprise-ai` Hermes profile → 開 app 首次精靈（需專用 LINE 測試帳號，使用者要在場）→ 設定頁註冊 hermes ACP Bot（command＝`hermes.exe`，args 含 `acp`）→「測試連線」。零程式碼、最快見实物；期間階段③暫停。
-2. 繼續派階段③（A 線）：agent-service 派工分流＋child-environment／帳號邊界，接通「LINE 一般訊息自動派工给 hermes」；C 試跑之後再排。影響：動核心派工檔案，工時最大的一段。
-3. 兩條同時：③照派背景，C 試跑另行約時間。影響：本機同時有兩條 hermes 接入路徑，除錯時需區分來源。
+## 2026-12-10 階段③包1：agent-bridge 帳號邊界 hermes 分支（commit db3f56c）
+
+- `child-environment.ts`：`accountEnvironment` 加 hermes 分支——system／undefined 回 `{}`（不賦 CODEX_HOME／CLAUDE_CONFIG_DIR；Hermes 隔離靠 CLI 自身 `-p line-enterprise-ai` 引數）；managed 帳號比照 AGY 拒絕。
+- `index.ts`：`prepare()` 對 managed hermes 早退 `HERMES_ACCOUNT_UNSUPPORTED`（比照 `AGY_ACCOUNT_UNSUPPORTED`）。
+- `auth.ts`：`authAction` 對 hermes 拒絕（app 不管理 Hermes 登入）；狀態檢查＝profile 目錄存在性檢查 `<LOCALAPPDATA>\hermes\profiles\line-enterprise-ai`，不生成程序（實測 `hermes --version` 約 2.7 秒，對狀態檢查太慢）；缺失回報 `logged_out` 並附說明，未設 LOCALAPPDATA 回報 `error`，絕不假設已就緒。
+- 環境變數最小方案裁決：不注入任何家目錄變數（原始碼三點依據：`buildChildEnvironment` 白名單已含 LOCALAPPDATA；HERMES_HOME 不在白名單、注入會被靜默剪除；`process-runner` 只轉發 CODEX_HOME／CLAUDE_CONFIG_DIR 兩個 account 鍵）。
+- 主代理獨立驗證：typecheck 全綠；agent-bridge 25 檔／450 通過（淨增 9）；126 新增行碼點級掃描零命中。
+
+## 2026-12-10 階段③包2：agent-service 派工分流＋/agent hermes 指令鏈（commit 75e62b4）
+
+- `agent-service.ts`：hermes job 不進 failover 路由（入口 guard）；比照 agy 走無帳號來源分支（`{id:'hermes',kind:'system'}`）；不建 turnContext，failover turn 生命週期全部短路；新增 `hermesOneShot` 共用 codex one-shot 逾時；resident 判定天然不含 hermes（bridge 已 INVALID_REQUEST 拒絕 resident hermes）。失敗收斂＝appendEvent(failed)＋failJob：不回退其他 provider、不建重試輪、不自癒、不清 session 重跑。
+- `trigger-router.ts`：`/agent` 兩個正規式加 hermes（獨立切換與 `/agent hermes <text>` 前綴）——指令鏈卡點在解析層；持久化層現成可通（應用層無 enum 校驗＋migration 180 DB 已可存）。`/agent default` 等既有行為未動。
+- `line-service.ts`：`providerLabel` 加 'Hermes' 分支。
+- 新檔 `agent-service-hermes.test.ts`：7 個 fake harness 案例（one-shot 派工成功＋codex 逾時、專用逾時共用、排程 job、PROVIDER_LIMIT／HERMES_ACCOUNT_UNSUPPORTED 安全收斂、RATE_LIMITED 不建重試輪、claude 路由回歸）；trigger-router +4、line-service +2。
+- 主代理獨立驗證：typecheck 全綠；agent-bridge 450 維持；目標三套件 178 通過 0 失敗（46 跳過皆既有環境性，修改前後一致）；274 新增行（含新檔）碼點級掃描零命中。
+
+## 已知缺口（後續包，本輪未做）
+
+- **judge() 誤用**：`packages/agent-bridge/src/index.ts:389` 附近——provider='hermes' 的 judge 呼叫落入 `claudeJudgeArguments`＋`ClaudeEvents`（引數與解析器全錯），Hermes 目前不可用作 judge。→ 包3。
+- `queryQuota('hermes')` 安全失敗（測試鎖定不會誤用 Codex 來源），真實配額查詢後排。
+- `provider-auth.ts` 初始探測不含 hermes；`/status` 的 hermes 狀態行、設定頁 provider 單選＝階段④。
+- hermes LINE job 進 one-shot MCP 啟動塊（比照 codex，本輪未改，行為一致）。
