@@ -16,6 +16,7 @@ import {
   type TodoSettableStatus,
   type AgentResidentLimits,
   type HermesToolPolicyView,
+  type UserToolPolicyEntry,
   type OutgoingMention,
   type AgentApprovalDecision,
   type AgentExtensionTools,
@@ -294,6 +295,10 @@ export type DesktopApi = {
   /** Settings → 助理 → Hermes tool whitelist. Each rejects with the error code of an error result. */
   getHermesToolPolicy(): Promise<HermesToolPolicyView>;
   setHermesToolPolicy(toolsets: string[]): Promise<HermesToolPolicyView>;
+  /** Settings → 助理 → 用戶權限: the per-user Hermes tool whitelist registry (stage 7b). Each rejects with the error code of an error result. */
+  listUserToolPolicies(): Promise<UserToolPolicyEntry[]>;
+  setUserToolPolicyForUser(mid: string, toolsets: string[]): Promise<{ mid: string; toolsets: string[] }>;
+  deleteUserToolPolicyForUser(mid: string): Promise<{ mid: string; removed: boolean }>;
   /** Settings → 助理 → Jev. The API key is never returned. Each rejects with the error code of an error result. */
   getJevSettings(): Promise<JevSettingsStatus>;
   setJevApiKey(apiKey: string): Promise<JevSettingsStatus>;
@@ -620,6 +625,9 @@ export function createDesktopApi(transport: Transport): DesktopApi {
     async setTodoJudgeSettings(settings) { const result = await request({ type: 'setTodoJudgeSettings', settings }); if (result.type !== 'setTodoJudgeSettings') throwIpcErrorOrUnexpected(result, 'Unexpected todo response'); return result.settings; },
     async getHermesToolPolicy() { const result = await request({ type: 'getHermesToolPolicy' }); if (result.type !== 'getHermesToolPolicy') throwIpcErrorOrUnexpected(result, 'Unexpected Hermes tool policy response'); return { stored: result.stored, effective: result.effective, invalid: result.invalid }; },
     async setHermesToolPolicy(toolsets) { const result = await request({ type: 'setHermesToolPolicy', toolsets }); if (result.type !== 'setHermesToolPolicy') throwIpcErrorOrUnexpected(result, 'Unexpected Hermes tool policy response'); return { stored: result.stored, effective: result.effective, invalid: result.invalid }; },
+    async listUserToolPolicies() { const result = await request({ type: 'listUserToolPolicies' }); if (result.type !== 'listUserToolPolicies') throwIpcErrorOrUnexpected(result, 'Unexpected user tool policy response'); return result.policies; },
+    async setUserToolPolicyForUser(mid, toolsets) { const result = await request({ type: 'setUserToolPolicyForUser', mid, toolsets }); if (result.type !== 'setUserToolPolicyForUser') throwIpcErrorOrUnexpected(result, 'Unexpected user tool policy response'); return { mid: result.mid, toolsets: result.toolsets }; },
+    async deleteUserToolPolicyForUser(mid) { const result = await request({ type: 'deleteUserToolPolicyForUser', mid }); if (result.type !== 'deleteUserToolPolicyForUser') throwIpcErrorOrUnexpected(result, 'Unexpected user tool policy response'); return { mid: result.mid, removed: result.removed }; },
     async getJevSettings() { const result = await request({ type: 'getJevSettings' }); if (result.type !== 'getJevSettings') throwIpcErrorOrUnexpected(result, 'Unexpected Jev settings response'); return { enabled: result.enabled, hasKey: result.hasKey, dailyLimit: result.dailyLimit, usage: result.usage }; },
     async setJevApiKey(apiKey) { const result = await request({ type: 'setJevApiKey', apiKey }); if (result.type !== 'setJevApiKey') throwIpcErrorOrUnexpected(result, 'Unexpected Jev settings response'); return { enabled: result.enabled, hasKey: result.hasKey, dailyLimit: result.dailyLimit, usage: result.usage }; },
     async disableJev() { const result = await request({ type: 'disableJev' }); if (result.type !== 'disableJev') throwIpcErrorOrUnexpected(result, 'Unexpected Jev settings response'); return { enabled: result.enabled, hasKey: result.hasKey, dailyLimit: result.dailyLimit, usage: result.usage }; },

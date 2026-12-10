@@ -98,6 +98,21 @@ export const HermesToolPolicyViewSchema = z.strictObject({
 });
 export type HermesToolPolicyView = z.infer<typeof HermesToolPolicyViewSchema>;
 
+/**
+ * One registry entry of the per-user whitelist admin page (stage 7b, Settings > 助理 > 用戶權限). The stored
+ * toolsets stay unknown (the dispatch path re-validates them); `invalid` marks the fixed fallback reason of an
+ * unusable row. The timestamps are ISO strings on the wire.
+ */
+export const UserToolPolicyEntrySchema = z.strictObject({
+  mid: z.string().max(512),
+  displayName: z.string().nullable(),
+  toolsets: z.unknown(),
+  invalid: HermesToolPolicyInvalidReasonSchema.optional(),
+  firstSeen: z.string(),
+  updatedAt: z.string(),
+});
+export type UserToolPolicyEntry = z.infer<typeof UserToolPolicyEntrySchema>;
+
 export const AgentRunRequestSchema = z.strictObject({
   jobId: IdSchema,
   provider: AgentProviderSchema,

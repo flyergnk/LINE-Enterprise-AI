@@ -9,6 +9,7 @@ import { isMcpPermissionsRequest, handleMcpPermissionsRequest } from './facade/i
 import { isAgentConfigRequest, handleAgentConfigRequest } from './facade/ipc-dispatch/agent-config.js';
 import { isAgentJobsRequest, handleAgentJobsRequest } from './facade/ipc-dispatch/agent-jobs.js';
 import { isSettingsRequest, handleSettingsRequest } from './facade/ipc-dispatch/settings.js';
+import { isUserToolsRequest, handleUserToolsRequest } from './facade/ipc-dispatch/user-tools.js';
 import { isMessagingRequest, handleMessagingRequest } from './facade/ipc-dispatch/messaging.js';
 import { isLineLoginRequest, handleLineLoginRequest } from './facade/ipc-dispatch/line-login.js';
 import { isLineAccountRequest, handleLineAccountRequest } from './facade/ipc-dispatch/line-account.js';
@@ -2522,6 +2523,8 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
         attachmentService: () => attachmentService,
         agentService: () => agentService,
       });
+      // Stage 7b: the per-user Hermes tool whitelist admin registry (user_tool_policies).
+      if (isUserToolsRequest(request)) return await handleUserToolsRequest(request, { userToolPolicies, failure });
       if (isLineAccountRequest(request)) return await handleLineAccountRequest(request, {
         supervisor, accounts, settings, runtimeSettings, externalMonitor, externalImportProgress, adminPairings, loginAttempts,
         completedLoginAttempts, catalogRefreshAt, options, stopExternalImportForAccount, chromeLtsmBlock, chromeLtsmUnavailable,

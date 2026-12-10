@@ -3,7 +3,7 @@ import { CHAT_EXTRA_FOLDER_DESCRIPTION_MAX, ChatExtraFolderResultSchema, ChatExt
 import { isLineServerErrorCode } from './line-server-error.js';
 import { CONTACT_RELATIONS } from './worker-v2.js';
 import { ATTACHMENT_BLOCK_REASONS } from './attachment-block.js';
-import { AgentAttachmentSummarySchema, AgentAttachmentUploadsSchema, AgentCliProviderSchema, AgentEventSchema, AgentProviderSchema, HERMES_TOOLSET_LIMIT, HermesToolPolicyInvalidReasonSchema } from './agent.js';
+import { AgentAttachmentSummarySchema, AgentAttachmentUploadsSchema, AgentCliProviderSchema, AgentEventSchema, AgentProviderSchema, HERMES_TOOLSET_LIMIT, HermesToolPolicyInvalidReasonSchema, UserToolPolicyEntrySchema } from './agent.js';
 import { AgentStatusIconsSchema } from './agent-status-icons.js';
 import { AgentPersonaSchema } from './agent-persona.js';
 import { AccountSourceIdSchema, AccountSourceLabelSchema, AgentAccountSourceSchema, AgentAccountSourceUsageSchema } from './agent-account-sources.js';
@@ -348,6 +348,10 @@ export const IpcRequestSchema = z.discriminatedUnion('type', [
   // Hermes tool whitelist (Settings > 助理). The dispatch handler validates every name and the count; the schema only bounds the payload.
   RequestIdSchema.extend({ type: z.literal('getHermesToolPolicy') }),
   RequestIdSchema.extend({ type: z.literal('setHermesToolPolicy'), toolsets: z.array(z.string().max(128)).max(128) }),
+  // Per-user Hermes tool whitelists (Settings > 助理 > 用戶權限, stage 7b). The dispatch handler validates the MID and every name; the schema only bounds the payload.
+  RequestIdSchema.extend({ type: z.literal('listUserToolPolicies') }),
+  RequestIdSchema.extend({ type: z.literal('setUserToolPolicyForUser'), mid: z.string().max(512), toolsets: z.array(z.string().max(128)).max(128) }),
+  RequestIdSchema.extend({ type: z.literal('deleteUserToolPolicyForUser'), mid: z.string().max(512) }),
   // Jev task-message judge (Settings > 助理). The API key is stored in the main process only and is never returned.
   RequestIdSchema.extend({ type: z.literal('getJevSettings') }),
   RequestIdSchema.extend({ type: z.literal('setJevApiKey'), apiKey: z.string().trim().min(1).max(512) }),
@@ -760,6 +764,9 @@ export const IpcResultSchema = z.union([
     z.strictObject({ type: z.literal('setTodoJudgeSettings'), requestId: IdSchema, ok: z.literal(true), settings: TodoJudgeSettingsSchema }),
     z.strictObject({ type: z.literal('getHermesToolPolicy'), requestId: IdSchema, ok: z.literal(true), stored: z.unknown(), effective: z.array(z.string()).max(HERMES_TOOLSET_LIMIT), invalid: HermesToolPolicyInvalidReasonSchema.optional() }),
     z.strictObject({ type: z.literal('setHermesToolPolicy'), requestId: IdSchema, ok: z.literal(true), stored: z.unknown(), effective: z.array(z.string()).max(HERMES_TOOLSET_LIMIT), invalid: HermesToolPolicyInvalidReasonSchema.optional() }),
+    z.strictObject({ type: z.literal('listUserToolPolicies'), requestId: IdSchema, ok: z.literal(true), policies: z.array(UserToolPolicyEntrySchema) }),
+    z.strictObject({ type: z.literal('setUserToolPolicyForUser'), requestId: IdSchema, ok: z.literal(true), mid: z.string().max(512), toolsets: z.array(z.string()).max(HERMES_TOOLSET_LIMIT) }),
+    z.strictObject({ type: z.literal('deleteUserToolPolicyForUser'), requestId: IdSchema, ok: z.literal(true), mid: z.string().max(512), removed: z.boolean() }),
     z.strictObject({ type: z.literal('getJevSettings'), requestId: IdSchema, ok: z.literal(true), ...JevStatusFields }),
     z.strictObject({ type: z.literal('setJevApiKey'), requestId: IdSchema, ok: z.literal(true), ...JevStatusFields }),
     z.strictObject({ type: z.literal('disableJev'), requestId: IdSchema, ok: z.literal(true), ...JevStatusFields }),
