@@ -34,6 +34,9 @@ export const ENGLISH_ENVIRONMENT_COPY = {
   codexPurpose: 'For the Agent; install at least one of Claude and Codex',
   agyName: 'AGY (Antigravity CLI)',
   agyPurpose: 'For the AGY Agent',
+  hermesName: 'Hermes Agent',
+  hermesPurpose: 'For the Hermes Agent',
+  hermesInstallNote: 'Hermes Agent is installed and managed on this PC. The app provides no installer.',
 } as const;
 export type EnvironmentCopyKey = keyof typeof ENGLISH_ENVIRONMENT_COPY;
 type EnvironmentCopy = Record<EnvironmentCopyKey, string>;
@@ -71,6 +74,9 @@ export const TRADITIONAL_CHINESE_ENVIRONMENT_COPY: EnvironmentCopy = {
   codexPurpose: 'Agent 使用，Claude 與 Codex 至少裝一個',
   agyName: 'AGY（Antigravity CLI）',
   agyPurpose: 'AGY Agent 使用',
+  hermesName: 'Hermes Agent',
+  hermesPurpose: 'Hermes Agent 使用',
+  hermesInstallNote: 'Hermes Agent 由本機安裝與管理，應用不提供安裝程式。',
 };
 
 export const JAPANESE_ENVIRONMENT_COPY: EnvironmentCopy = {
@@ -106,6 +112,9 @@ export const JAPANESE_ENVIRONMENT_COPY: EnvironmentCopy = {
   codexPurpose: 'Agent で使用。Claude と Codex のどちらか一方は必須',
   agyName: 'AGY（Antigravity CLI）',
   agyPurpose: 'AGY Agent で使用',
+  hermesName: 'Hermes Agent',
+  hermesPurpose: 'Hermes Agent で使用',
+  hermesInstallNote: 'Hermes Agent はこの PC でインストール・管理されます。アプリはインストーラーを提供しません。',
 };
 
 export const KOREAN_ENVIRONMENT_COPY: EnvironmentCopy = {
@@ -141,6 +150,9 @@ export const KOREAN_ENVIRONMENT_COPY: EnvironmentCopy = {
   codexPurpose: 'Agent에 사용. Claude와 Codex 중 하나 이상 설치',
   agyName: 'AGY (Antigravity CLI)',
   agyPurpose: 'AGY Agent에 사용',
+  hermesName: 'Hermes Agent',
+  hermesPurpose: 'Hermes Agent에 사용',
+  hermesInstallNote: 'Hermes Agent는 이 PC에서 설치 및 관리됩니다. 앱은 설치 프로그램을 제공하지 않습니다.',
 };
 
 export function environmentTextFor(locale: Locale, key: EnvironmentCopyKey): string {

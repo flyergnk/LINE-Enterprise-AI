@@ -58,9 +58,16 @@ describe('Dashboard health alerts', () => {
   it('shows the database alert when database health is not ready', () => {
     const onSettings = vi.fn();
     render(<Dashboard components={[health('database', 'degraded', 'PostgreSQL unavailable'), health('lineWorker', 'ready')]} accounts={[]} onSettings={onSettings} headingRef={React.createRef()} />);
-
     expect(screen.getByRole('alert').textContent).toContain('資料庫未連線');
     fireEvent.click(screen.getAllByRole('button', { name: '檢查設定' })[0]!);
     expect(onSettings).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Dashboard optional agents', () => {
+  it('lists Hermes among the optional agents with its provider label and availability', () => {
+    render(<Dashboard components={[health('database', 'ready'), health('hermes', 'ready')]} accounts={[]} onSettings={vi.fn()} headingRef={React.createRef()} />);
+    expect(screen.getByText('Hermes')).toBeTruthy();
+    expect(screen.getByText('可使用')).toBeTruthy();
   });
 });

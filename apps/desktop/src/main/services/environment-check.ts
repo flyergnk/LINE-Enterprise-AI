@@ -46,6 +46,8 @@ export interface EnvironmentCheckDeps {
   providerStatus(provider: 'claude' | 'codex'): Promise<{ status: 'authenticated' | 'logged_out' | 'not_installed' | 'error' }>;
   /** Install state of AGY from the executable resolver. It starts no AGY process and does not read the AGY login. */
   agyInstall(): Promise<{ installed: boolean; version?: string | null }>;
+  /** Install state of Hermes Agent from the executable resolver (installed + version). It starts no Hermes job and does not read the Hermes login. */
+  hermesInstall(): Promise<{ installed: boolean; version?: string | null }>;
   openExternal(url: string): Promise<void>;
   /** Returns true when the path is an existing file. The default reads the file system. */
   isFile?: (path: string) => boolean;
@@ -91,23 +93,25 @@ export class EnvironmentCheckService {
   async check(): Promise<EnvironmentCheckResult> {
     await (this.deps.refreshPath ?? refreshProcessPath)().catch(() => undefined);
     const guarded = async (probe: () => Promise<Probe>): Promise<Probe> => { try { return await probe(); } catch { return { status: 'unknown' }; } };
-    const [chrome, lineExtension, lineDesktop, nodejs, git, claude, codex, agy] = await Promise.all([
+    const [chrome, lineExtension, lineDesktop, nodejs, git, claude, codex, agy, hermes] = await Promise.all([
       guarded(() => this.deps.chrome()), guarded(() => this.deps.lineExtension()), guarded(() => this.deps.lineDesktop()),
       guarded(() => this.nodeProbe()), guarded(() => this.gitProbe()), guarded(() => this.providerProbe('claude')), guarded(() => this.providerProbe('codex')),
-      guarded(() => this.agyProbe()),
+      guarded(() => this.agyProbe()), guarded(() => this.hermesProbe()),
     ]);
     const item = (id: EnvironmentItemId, probe: Probe): Item => ({ id, status: probe.status, version: probe.version?.slice(0, 64) || null });
     return { items: [item('chrome', chrome), item('lineExtension', lineExtension), item('lineDesktop', lineDesktop),
-      item('nodejs', nodejs), item('git', git), item('claude', claude), item('codex', codex), item('agy', agy)] };
+      item('nodejs', nodejs), item('git', git), item('claude', claude), item('codex', codex), item('agy', agy), item('hermes', hermes)] };
   }
 
-  /** Starts the fixed action of the id. Returns false when an install window of the same id is still open. */
+  /** Starts the fixed action of the id. Returns false when no action started: an install window of the same id is still open, or the id has no fixed action. */
   async install(id: EnvironmentItemId): Promise<boolean> {
     if (id === 'chrome') { await this.deps.openExternal(CHROME_DOWNLOAD_URL); return true; }
     if (id === 'lineDesktop') { await this.deps.openExternal(LINE_DESKTOP_DOWNLOAD_URL); return true; }
     // The same fixed Web Store page that the openChromeExtensionStore action opens.
     if (id === 'lineExtension') { await this.deps.openExternal(CHROME_EXTENSION_STORE_URL); return true; }
     if (id === 'agy') { await this.deps.openExternal(AGY_INSTALL_URL); return true; }
+    // Hermes has no fixed install action: it is installed and managed on the local machine, so the app opens no page and runs no installer.
+    if (id === 'hermes') return false;
     if (this.running.has(id)) return false;
     if (id === 'nodejs' && !await this.wingetAvailable()) { await this.deps.openExternal(NODEJS_DOWNLOAD_URL); return true; }
     if (id === 'git' && !await this.wingetAvailable()) { await this.deps.openExternal(GIT_DOWNLOAD_URL); return true; }
@@ -152,6 +156,12 @@ export class EnvironmentCheckService {
   /** AGY is installed when the resolver finds `agy.exe`. The AGY login is only known in a run, so it is not part of this item. */
   private async agyProbe(): Promise<Probe> {
     const { installed, version } = await this.deps.agyInstall();
+    return installed ? { status: 'ok', version: version && version !== 'unknown' ? version : null } : { status: 'missing' };
+  }
+
+  /** Hermes Agent is installed when the resolver finds `hermes.exe` and reads its version banner. The Hermes login is not part of this item. */
+  private async hermesProbe(): Promise<Probe> {
+    const { installed, version } = await this.deps.hermesInstall();
     return installed ? { status: 'ok', version: version && version !== 'unknown' ? version : null } : { status: 'missing' };
   }
 

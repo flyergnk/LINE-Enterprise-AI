@@ -11,6 +11,7 @@ function service(overrides: Partial<ConstructorParameters<typeof EnvironmentChec
   return new EnvironmentCheckService({
     env: {}, refreshPath: async () => undefined, chrome: ok, lineExtension: ok, lineDesktop: ok,
     providerStatus: async () => ({ status: 'authenticated' }), agyInstall: async () => ({ installed: true, version: '1.5.26' }),
+    hermesInstall: async () => ({ installed: true, version: '0.23.6' }),
     openExternal: async () => undefined, onChange: () => undefined,
     runVersion: async () => 'v24.0.0', ...overrides,
   });
@@ -19,7 +20,7 @@ function service(overrides: Partial<ConstructorParameters<typeof EnvironmentChec
 describe('AGY environment item', () => {
   it('is listed last, ok with a version when installed, and missing when not', async () => {
     const installed = await service().check();
-    expect(installed.items.map((item) => item.id)).toEqual(['chrome', 'lineExtension', 'lineDesktop', 'nodejs', 'git', 'claude', 'codex', 'agy']);
+    expect(installed.items.map((item) => item.id)).toEqual(['chrome', 'lineExtension', 'lineDesktop', 'nodejs', 'git', 'claude', 'codex', 'agy', 'hermes']);
     expect(installed.items.find((item) => item.id === 'agy')).toEqual({ id: 'agy', status: 'ok', version: '1.5.26' });
     const missing = await service({ agyInstall: async () => ({ installed: false }) }).check();
     expect(missing.items.find((item) => item.id === 'agy')?.status).toBe('missing');
@@ -35,11 +36,30 @@ describe('AGY environment item', () => {
   });
 });
 
+describe('Hermes environment item', () => {
+  it('is listed last, ok with a version when installed, and missing when not', async () => {
+    const installed = await service().check();
+    expect(installed.items.at(-1)?.id).toBe('hermes');
+    expect(installed.items.find((item) => item.id === 'hermes')).toEqual({ id: 'hermes', status: 'ok', version: '0.23.6' });
+    const missing = await service({ hermesInstall: async () => ({ installed: false }) }).check();
+    expect(missing.items.find((item) => item.id === 'hermes')?.status).toBe('missing');
+    const failing = await service({ hermesInstall: async () => { throw new Error('x'); } }).check();
+    expect(failing.items.find((item) => item.id === 'hermes')?.status).toBe('unknown');
+  });
+  it('has no fixed install action: it opens no page and starts no install window', async () => {
+    const spawnVisible = vi.fn();
+    const openExternal = vi.fn(async () => undefined);
+    expect(await service({ spawnVisible, openExternal }).install('hermes')).toBe(false);
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(spawnVisible).not.toHaveBeenCalled();
+  });
+});
+
 describe('Git for Windows environment item', () => {
   it('is listed after nodejs and before claude, and is ok with a version when bash.exe exists', async () => {
     const runVersion = vi.fn(async (file: string) => (file === GIT_EXE ? 'git version 2.47.1.windows.1' : 'v24.0.0'));
     const result = await service({ isFile: (path) => path === BASH, runVersion }).check();
-    expect(result.items.map((item) => item.id)).toEqual(['chrome', 'lineExtension', 'lineDesktop', 'nodejs', 'git', 'claude', 'codex', 'agy']);
+    expect(result.items.map((item) => item.id)).toEqual(['chrome', 'lineExtension', 'lineDesktop', 'nodejs', 'git', 'claude', 'codex', 'agy', 'hermes']);
     expect(result.items.find((item) => item.id === 'git')).toEqual({ id: 'git', status: 'ok', version: '2.47.1.windows.1' });
   });
 

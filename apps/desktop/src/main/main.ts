@@ -653,6 +653,11 @@ async function createWindow(setupOnly = false) {
       const health = await environmentBridge.health('agy');
       return { installed: health.installed, version: 'version' in health ? health.version : null };
     },
+    hermesInstall: async () => {
+      if (!environmentBridge) throw new Error('Agent bridge is not ready');
+      const health = await environmentBridge.health('hermes');
+      return { installed: health.installed, version: 'version' in health ? health.version : null };
+    },
     openExternal: (url) => shell.openExternal(url),
     onChange: () => { if (window && !window.isDestroyed()) window.webContents.send(ENVIRONMENT_CHECK_CHANGED_CHANNEL); },
   });

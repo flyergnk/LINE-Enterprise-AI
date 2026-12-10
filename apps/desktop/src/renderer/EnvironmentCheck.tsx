@@ -6,10 +6,10 @@ import { useDesktopLocale } from './desktop-i18n.js';
 import { HeaderDialog } from './HeaderDialog.js';
 
 const NAME_KEY: Record<EnvironmentItemId, EnvironmentCopyKey> = {
-  chrome: 'chromeName', lineExtension: 'lineExtensionName', lineDesktop: 'lineDesktopName', nodejs: 'nodejsName', git: 'gitName', claude: 'claudeName', codex: 'codexName', agy: 'agyName',
+  chrome: 'chromeName', lineExtension: 'lineExtensionName', lineDesktop: 'lineDesktopName', nodejs: 'nodejsName', git: 'gitName', claude: 'claudeName', codex: 'codexName', agy: 'agyName', hermes: 'hermesName',
 };
 const PURPOSE_KEY: Record<EnvironmentItemId, EnvironmentCopyKey> = {
-  chrome: 'chromePurpose', lineExtension: 'lineExtensionPurpose', lineDesktop: 'lineDesktopPurpose', nodejs: 'nodejsPurpose', git: 'gitPurpose', claude: 'claudePurpose', codex: 'codexPurpose', agy: 'agyPurpose',
+  chrome: 'chromePurpose', lineExtension: 'lineExtensionPurpose', lineDesktop: 'lineDesktopPurpose', nodejs: 'nodejsPurpose', git: 'gitPurpose', claude: 'claudePurpose', codex: 'codexPurpose', agy: 'agyPurpose', hermes: 'hermesPurpose',
 };
 const STATUS_KEY = { ok: 'statusOk', missing: 'statusMissing', unknown: 'statusUnknown' } as const satisfies Record<string, EnvironmentCopyKey>;
 
@@ -63,7 +63,10 @@ export function EnvironmentCheckDialog({ check, onClose }: { check: EnvironmentC
             <td><div className="environment-check-name"><strong>{text(NAME_KEY[item.id])}</strong><span className="muted">{text(PURPOSE_KEY[item.id])}</span></div></td>
             <td><span className={`badge environment-check-status ${item.status}`}>{text(STATUS_KEY[item.status])}{item.status === 'ok' && item.version ? ` ${item.version}` : ''}</span></td>
             <td>{item.status === 'missing' && <div className="environment-check-action">
-              <button type="button" disabled={blocked} onClick={() => check.install(item.id)}>{text('install')}</button>
+              {/* Hermes has no install action in the app: it is installed and managed on the local machine. */}
+              {item.id === 'hermes'
+                ? <span className="muted">{text('hermesInstallNote')}</span>
+                : <button type="button" disabled={blocked} onClick={() => check.install(item.id)}>{text('install')}</button>}
               {blocked && <span className="muted">{text('needNode')}</span>}
             </div>}</td>
           </tr>;

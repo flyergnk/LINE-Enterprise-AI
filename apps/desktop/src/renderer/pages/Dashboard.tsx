@@ -9,7 +9,7 @@ export function Dashboard({ components, accounts, onSettings, headingRef }: { co
   const core = components.filter((item) => item.name === 'database' || item.name === 'lineWorker');
   const databaseUnavailable = components.some((item) => item.name === 'database' && item.status !== 'ready');
   const hasConnectedAccount = accounts.some((account) => account.status === 'connected');
-  const optional = components.filter((item): item is ComponentHealth & { name: AgentProvider } => item.name === 'codex' || item.name === 'claude' || item.name === 'agy');
+  const optional = components.filter((item): item is ComponentHealth & { name: AgentProvider } => item.name === 'codex' || item.name === 'claude' || item.name === 'agy' || item.name === 'hermes');
   return <div className="page"><header className="page-header"><div><span className="eyebrow">{extraText('operations')}</span><h1 tabIndex={-1} ref={headingRef}>{desktopText('systemStatus')}</h1><p>{desktopText('lineTheDatabaseAndLocalAgentsEachHaveTheir')}</p></div></header>
     <div className="section-grid dashboard-status-grid"><section className="panel"><h2>{desktopText('coreFeatures')}</h2>{core.length ? core.map((item) => {
       const awaitingLineLogin = item.name === 'lineWorker' && item.status === 'stopped' && !hasConnectedAccount;

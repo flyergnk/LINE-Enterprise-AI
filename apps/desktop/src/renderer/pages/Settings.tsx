@@ -648,7 +648,7 @@ export function Settings({ api, headingRef, defaultProvider = 'claude', provider
           <tr><th scope="row"><code>{desktopText('agentClaudePrompt')}</code></th><td>{desktopText('useClaude')}</td><td>{desktopText('useClaudeForThisPromptOnlyFollowTheCommand')}</td></tr>
           <tr><th scope="row"><code>/stop</code></th><td>{desktopText('stopJob')}</td><td>{desktopText('stopTheCurrentAgentJob')}</td></tr>
           <tr><th scope="row"><code>/new</code></th><td>{desktopText('newConversation')}</td><td>{desktopText('startANewAgentConversation')}</td></tr>
-          <tr><th scope="row"><code>/agent claude</code>、<code>/agent codex</code></th><td>{desktopText('cmdHelpAgentSwitchPurpose')}</td><td>{desktopText('cmdHelpAgentSwitchDescription')}</td></tr>
+          <tr><th scope="row"><code>/agent claude</code>、<code>/agent codex</code>、<code>/agent agy</code>、<code>/agent hermes</code></th><td>{desktopText('cmdHelpAgentSwitchPurpose')}</td><td>{desktopText('cmdHelpAgentSwitchDescription')}</td></tr>
           <tr><th scope="row"><code>/agent default</code></th><td>{desktopText('cmdHelpAgentDefaultPurpose')}</td><td>{desktopText('cmdHelpAgentDefaultDescription')}</td></tr>
           <tr><th scope="row"><code>/status</code></th><td>{desktopText('viewStatus')}</td><td>{desktopText('checkTheCurrentAgentJobStatus')}</td></tr>
           <tr className="conversation-help-note"><td colSpan={3}>{desktopText('cmdHelpExactNote')}</td></tr>
