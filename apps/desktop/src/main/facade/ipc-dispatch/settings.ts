@@ -1,17 +1,19 @@
 import type { SettingsRepository } from '@line-agent/database';
-import { diagnosticFailure } from '@line-agent/contracts';
+import { diagnosticFailure, HERMES_TOOLSET_LIMIT, HERMES_TOOLSET_NAME_PATTERN } from '@line-agent/contracts';
 import type { IpcRequest, IpcResult } from '@line-agent/contracts';
 import type { AgentService } from '../../services/agent-service.js';
 import type { AttachmentService } from '../../services/attachment-service.js';
 import type { JevSettings } from '../../services/jev-settings.js';
 import type { OperationalAudit } from '../../services/operational-audit.js';
 import { PERSONA_DESCRIPTION_SETTING, PERSONA_LIVELINESS_SETTING, readGlobalPersona } from '../../services/agent-persona.js';
+import { HERMES_TOOL_POLICY_INVALID_CODES, HERMES_TOOL_POLICY_KEY, resolveHermesToolPolicy } from '../../services/hermes-tool-policy.js';
 import type { createCoalescedSnapshotPublisher } from '../../domain-event-publisher.js';
 
 const SETTINGS_REQUEST_TYPE_LIST = [
   'getSnapshot', 'getConversationSettings', 'getManualUnsendWindow', 'setManualUnsendWindow',
   'getLineLegyEncrypted', 'setLineLegyEncrypted', 'getLineSquareReceive', 'setLineSquareReceive',
   'getAgentResidentLimits', 'setAgentResidentLimits',
+  'getHermesToolPolicy', 'setHermesToolPolicy',
   'getJevSettings', 'setJevApiKey', 'disableJev', 'setJevDailyLimit',
   'getAgentPersona', 'setAgentPersona', 'setConversationSettings',
 ] as const;
@@ -46,7 +48,7 @@ export interface SettingsDispatchDeps {
   /** The holder of the runtime settings. Each get and set call stays at its place. */
   runtimeSettings: SettingsRuntimeHolder;
   settings: Pick<SettingsRepository, 'getConversationSettings' | 'setConversationSettings' | 'getAppSetting' | 'setAppSetting'
-    | 'getLineLegyEncrypted' | 'setLineLegyEncrypted' | 'getLineSquareReceive' | 'setLineSquareReceive' | 'setAgentResidentLimits'>;
+    | 'getLineLegyEncrypted' | 'setLineLegyEncrypted' | 'getLineSquareReceive' | 'setLineSquareReceive' | 'setAgentResidentLimits' | 'setHermesToolPolicy'>;
   jevSettings: Pick<JevSettings, 'status' | 'setApiKey' | 'setDailyLimit' | 'disable'> | undefined;
   /** A getter: the service is set after the facade is built. */
   attachmentService: () => Pick<AttachmentService, 'setAutomaticAttemptLimit'>;
@@ -100,6 +102,21 @@ export async function handleSettingsRequest(request: SettingsRequest, deps: Sett
     runtimeSettings.set('agentResidentLimits', request.limits);
     options.agent.setResidentLimits?.({ maxResidents: request.limits.maxResidents, idleMs: request.limits.idleMinutes * 60_000 });
     return { type: request.type, requestId, ok: true, limits: request.limits };
+  }
+  if (request.type === 'getHermesToolPolicy') {
+    const stored = await settings.getAppSetting(HERMES_TOOL_POLICY_KEY);
+    const resolution = resolveHermesToolPolicy(stored);
+    return resolution.invalid
+      ? { type: request.type, requestId, ok: true, stored, effective: resolution.toolsets, invalid: resolution.invalid }
+      : { type: request.type, requestId, ok: true, stored, effective: resolution.toolsets };
+  }
+  if (request.type === 'setHermesToolPolicy') {
+    const toolsets = request.toolsets;
+    if (toolsets.length === 0) return failure(requestId, HERMES_TOOL_POLICY_INVALID_CODES.empty, 'The Hermes tool whitelist must not be empty.');
+    if (toolsets.length > HERMES_TOOLSET_LIMIT) return failure(requestId, HERMES_TOOL_POLICY_INVALID_CODES.limit, `The Hermes tool whitelist has at most ${HERMES_TOOLSET_LIMIT} names.`);
+    if (toolsets.some((name) => !HERMES_TOOLSET_NAME_PATTERN.test(name))) return failure(requestId, HERMES_TOOL_POLICY_INVALID_CODES.name, 'Every Hermes toolset name must start with a lowercase letter and use only lowercase letters, digits, dashes or underscores.');
+    await settings.setHermesToolPolicy(toolsets);
+    return { type: request.type, requestId, ok: true, stored: { toolsets: [...toolsets] }, effective: [...toolsets] };
   }
   if (request.type === 'getJevSettings' || request.type === 'setJevApiKey' || request.type === 'disableJev' || request.type === 'setJevDailyLimit') {
     if (!jevSettings) return failure(requestId, 'JEV_SETTINGS_UNAVAILABLE', 'The secret store is not available.');

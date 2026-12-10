@@ -213,6 +213,14 @@ export class SettingsRepository {
     );
   }
 
+  /** Stage 6b: the settings page writes the Hermes tool whitelist row (jsonb `{toolsets:[...]}`). Validation (name pattern and count limit) lives in the dispatch handler; this writer stores what it is given. */
+  async setHermesToolPolicy(toolsets: string[]): Promise<void> {
+    await this.pool.query(
+      'INSERT INTO app_settings (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()',
+      ['hermes_tool_policy', JSON.stringify({ toolsets })],
+    );
+  }
+
   /** A missing or malformed row means false. */
   async getExternalBridgeAutoDownload(): Promise<boolean> {
     const result = await this.pool.query<{ value: unknown }>('SELECT value FROM app_settings WHERE key = $1', [EXTERNAL_BRIDGE_AUTO_DOWNLOAD_KEY]);

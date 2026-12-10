@@ -103,6 +103,16 @@ database('conversation settings repository', () => {
     expect(await repository.getAppSetting('hermes_tool_policy')).toEqual({ toolsets: ['terminal', 'file'] });
   });
 
+  // Stage 6b: the settings page writes the policy row through the dedicated jsonb writer; validation (name pattern and
+  // count limit) lives in the desktop dispatch handler, not here.
+  it('writes the Hermes tool policy row through the jsonb upsert', async () => {
+    await repository.setHermesToolPolicy(['terminal', 'file']);
+    expect(await repository.getAppSetting('hermes_tool_policy')).toEqual({ toolsets: ['terminal', 'file'] });
+    await repository.setHermesToolPolicy(['web']);
+    expect(await repository.getAppSetting('hermes_tool_policy')).toEqual({ toolsets: ['web'] });
+    expect((await pool.query("SELECT count(*)::int AS count FROM app_settings WHERE key = 'hermes_tool_policy'")).rows).toEqual([{ count: 1 }]);
+  });
+
   it('gives the default download bridge intervals, saves valid ones and falls back to the defaults for an invalid row', async () => {
     expect(await repository.getExternalBridgeDownloadIntervals()).toEqual(DEFAULT_DOWNLOAD_BRIDGE_INTERVALS);
     const custom = { image: { minSeconds: 0, maxSeconds: 0 }, file: { minSeconds: 5, maxSeconds: 600 } };

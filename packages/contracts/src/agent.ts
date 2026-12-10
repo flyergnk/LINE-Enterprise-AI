@@ -83,6 +83,21 @@ export const HERMES_TOOLSET_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 /** The maximum number of toolset names of one Hermes run (the `-t` whitelist). */
 export const HERMES_TOOLSET_LIMIT = 24;
 
+/** The built-in whitelist a Hermes run falls back to when the stored policy row is unusable (stage 6a); the settings page (stage 6b) offers the same list. */
+export const HERMES_DEFAULT_TOOLSETS: readonly string[] = Object.freeze(['code_execution', 'todo', 'clarify']);
+
+/** The fixed fallback reasons of the stored Hermes tool policy row; the settings page shows one localized sentence per reason. */
+export const HermesToolPolicyInvalidReasonSchema = z.enum(['shape', 'empty', 'limit', 'name']);
+export type HermesToolPolicyInvalidReason = z.infer<typeof HermesToolPolicyInvalidReasonSchema>;
+
+/** The settings-page view of the policy: the stored row (null when absent), the effective list and the fallback reason. */
+export const HermesToolPolicyViewSchema = z.strictObject({
+  stored: z.unknown(),
+  effective: z.array(z.string()).max(HERMES_TOOLSET_LIMIT),
+  invalid: HermesToolPolicyInvalidReasonSchema.optional(),
+});
+export type HermesToolPolicyView = z.infer<typeof HermesToolPolicyViewSchema>;
+
 export const AgentRunRequestSchema = z.strictObject({
   jobId: IdSchema,
   provider: AgentProviderSchema,

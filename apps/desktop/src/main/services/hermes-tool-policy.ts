@@ -1,4 +1,4 @@
-import { HERMES_TOOLSET_LIMIT, HERMES_TOOLSET_NAME_PATTERN } from '@line-agent/contracts';
+import { HERMES_DEFAULT_TOOLSETS, HERMES_TOOLSET_LIMIT, HERMES_TOOLSET_NAME_PATTERN } from '@line-agent/contracts';
 import type { SettingsRepository } from '@line-agent/database';
 
 /**
@@ -15,8 +15,11 @@ import type { SettingsRepository } from '@line-agent/database';
  * (stage 6b) shows the actual row for content-level review.
  */
 
-/** The built-in default whitelist: pure Python plus the auxiliary toolsets, no search (the settings UI widens it later). */
-export const HERMES_DEFAULT_TOOLSETS: readonly string[] = Object.freeze(['code_execution', 'todo', 'clarify']);
+/**
+ * The built-in default whitelist: pure Python plus the auxiliary toolsets, no search (the settings UI widens it later).
+ * The canonical list lives in contracts so the settings page (stage 6b) offers the same names; re-exported to keep the stage-6a import path.
+ */
+export { HERMES_DEFAULT_TOOLSETS };
 
 /** The app_settings key of the policy row. */
 export const HERMES_TOOL_POLICY_KEY = 'hermes_tool_policy';

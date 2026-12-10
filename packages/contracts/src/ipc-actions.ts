@@ -28,7 +28,7 @@ export const IPC_ACTION_CODES = [
   'getChatWorkNotes', 'getChatWorkNoteVersion', 'saveChatWorkNote',
   'listAgentTasks', 'getAgentTask',
   'listTodos', 'addTodo', 'updateTodo', 'setTodoPinned', 'getTodoOpenCount', 'getTodoAutoCapture', 'setTodoAutoCapture',
-  'getTodoJudgeSettings', 'setTodoJudgeSettings',
+  'getTodoJudgeSettings', 'setTodoJudgeSettings', 'getHermesToolPolicy', 'setHermesToolPolicy',
   'getJevSettings', 'setJevApiKey', 'disableJev', 'setJevDailyLimit',
   'acpBotList', 'acpBotSave', 'acpBotDelete', 'acpBotTest', 'acpBotStop', 'acpBotApprove', 'acpBotReject',
   'listCommunityMembers', 'setCommunityMemberGrant',

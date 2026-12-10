@@ -571,6 +571,29 @@ database('connected facade account login semantics', () => {
     await new SettingsRepository(pool).setAgentResidentLimits({ maxResidents: 5, idleMinutes: 10 });
   });
 
+  it('reads and writes the Hermes tool whitelist through the settings IPC', async () => {
+    const repository = new SettingsRepository(pool);
+    await repository.setHermesToolPolicy(['terminal', 'file']);
+    expect(await facade.dispatch({ type: 'getHermesToolPolicy', requestId: 'hermes-read-stored' }))
+      .toMatchObject({ type: 'getHermesToolPolicy', ok: true, stored: { toolsets: ['terminal', 'file'] }, effective: ['terminal', 'file'] });
+    expect(await facade.dispatch({ type: 'setHermesToolPolicy', requestId: 'hermes-set', toolsets: ['web', 'search'] }))
+      .toMatchObject({ type: 'setHermesToolPolicy', ok: true, stored: { toolsets: ['web', 'search'] }, effective: ['web', 'search'] });
+    expect(await facade.dispatch({ type: 'getHermesToolPolicy', requestId: 'hermes-read' }))
+      .toMatchObject({ type: 'getHermesToolPolicy', ok: true, stored: { toolsets: ['web', 'search'] }, effective: ['web', 'search'] });
+    // A bad name is a domain error and never reaches the row.
+    expect(await facade.dispatch({ type: 'setHermesToolPolicy', requestId: 'hermes-bad-name', toolsets: ['Bad Name'] }))
+      .toMatchObject({ ok: false, code: 'HERMES_TOOL_POLICY_INVALID_NAME' });
+    expect(await repository.getAppSetting('hermes_tool_policy')).toEqual({ toolsets: ['web', 'search'] });
+    // An empty list is a domain error too.
+    expect(await facade.dispatch({ type: 'setHermesToolPolicy', requestId: 'hermes-empty', toolsets: [] }))
+      .toMatchObject({ ok: false, code: 'HERMES_TOOL_POLICY_INVALID_EMPTY' });
+    // An unusable stored row falls back to the built-in list with a fixed reason code.
+    await pool.query("UPDATE app_settings SET value = '{\"toolsets\":[\"Bad Name\"]}'::jsonb WHERE key = 'hermes_tool_policy'");
+    expect(await facade.dispatch({ type: 'getHermesToolPolicy', requestId: 'hermes-invalid' }))
+      .toMatchObject({ ok: true, stored: { toolsets: ['Bad Name'] }, effective: ['code_execution', 'todo', 'clarify'], invalid: 'name' });
+    await pool.query("DELETE FROM app_settings WHERE key = 'hermes_tool_policy'");
+  });
+
   it('mints the MCP capability for queued jobs recovered at startup because the listener is bound first', async () => {
     await facade.shutdown();
     // The queued job belongs to the shared Agent room: recovery needs no LINE account at all.

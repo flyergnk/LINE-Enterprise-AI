@@ -3,7 +3,7 @@ import { CHAT_EXTRA_FOLDER_DESCRIPTION_MAX, ChatExtraFolderResultSchema, ChatExt
 import { isLineServerErrorCode } from './line-server-error.js';
 import { CONTACT_RELATIONS } from './worker-v2.js';
 import { ATTACHMENT_BLOCK_REASONS } from './attachment-block.js';
-import { AgentAttachmentSummarySchema, AgentAttachmentUploadsSchema, AgentCliProviderSchema, AgentEventSchema, AgentProviderSchema } from './agent.js';
+import { AgentAttachmentSummarySchema, AgentAttachmentUploadsSchema, AgentCliProviderSchema, AgentEventSchema, AgentProviderSchema, HERMES_TOOLSET_LIMIT, HermesToolPolicyInvalidReasonSchema } from './agent.js';
 import { AgentStatusIconsSchema } from './agent-status-icons.js';
 import { AgentPersonaSchema } from './agent-persona.js';
 import { AccountSourceIdSchema, AccountSourceLabelSchema, AgentAccountSourceSchema, AgentAccountSourceUsageSchema } from './agent-account-sources.js';
@@ -345,6 +345,9 @@ export const IpcRequestSchema = z.discriminatedUnion('type', [
   RequestIdSchema.extend({ type: z.literal('setTodoAutoCapture'), enabled: z.boolean() }),
   RequestIdSchema.extend({ type: z.literal('getTodoJudgeSettings') }),
   RequestIdSchema.extend({ type: z.literal('setTodoJudgeSettings'), settings: TodoJudgeSettingsSchema }),
+  // Hermes tool whitelist (Settings > 助理). The dispatch handler validates every name and the count; the schema only bounds the payload.
+  RequestIdSchema.extend({ type: z.literal('getHermesToolPolicy') }),
+  RequestIdSchema.extend({ type: z.literal('setHermesToolPolicy'), toolsets: z.array(z.string().max(128)).max(128) }),
   // Jev task-message judge (Settings > 助理). The API key is stored in the main process only and is never returned.
   RequestIdSchema.extend({ type: z.literal('getJevSettings') }),
   RequestIdSchema.extend({ type: z.literal('setJevApiKey'), apiKey: z.string().trim().min(1).max(512) }),
@@ -755,6 +758,8 @@ export const IpcResultSchema = z.union([
     z.strictObject({ type: z.literal('setTodoAutoCapture'), requestId: IdSchema, ok: z.literal(true), enabled: z.boolean() }),
     z.strictObject({ type: z.literal('getTodoJudgeSettings'), requestId: IdSchema, ok: z.literal(true), settings: TodoJudgeSettingsSchema }),
     z.strictObject({ type: z.literal('setTodoJudgeSettings'), requestId: IdSchema, ok: z.literal(true), settings: TodoJudgeSettingsSchema }),
+    z.strictObject({ type: z.literal('getHermesToolPolicy'), requestId: IdSchema, ok: z.literal(true), stored: z.unknown(), effective: z.array(z.string()).max(HERMES_TOOLSET_LIMIT), invalid: HermesToolPolicyInvalidReasonSchema.optional() }),
+    z.strictObject({ type: z.literal('setHermesToolPolicy'), requestId: IdSchema, ok: z.literal(true), stored: z.unknown(), effective: z.array(z.string()).max(HERMES_TOOLSET_LIMIT), invalid: HermesToolPolicyInvalidReasonSchema.optional() }),
     z.strictObject({ type: z.literal('getJevSettings'), requestId: IdSchema, ok: z.literal(true), ...JevStatusFields }),
     z.strictObject({ type: z.literal('setJevApiKey'), requestId: IdSchema, ok: z.literal(true), ...JevStatusFields }),
     z.strictObject({ type: z.literal('disableJev'), requestId: IdSchema, ok: z.literal(true), ...JevStatusFields }),

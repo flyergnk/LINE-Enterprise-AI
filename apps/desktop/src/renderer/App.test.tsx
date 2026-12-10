@@ -223,6 +223,8 @@ function fakeApi(): DesktopApi {
     setLineSquareReceive: vi.fn(async (enabled) => enabled),
     getAgentResidentLimits: vi.fn(async () => ({ maxResidents: 5, idleMinutes: 10 })),
     setAgentResidentLimits: vi.fn(async (limits) => limits),
+    getHermesToolPolicy: vi.fn(async () => ({ stored: null, effective: ['code_execution', 'todo', 'clarify'] })),
+    setHermesToolPolicy: vi.fn(async (toolsets: string[]) => ({ stored: { toolsets }, effective: toolsets })),
     getJevSettings: vi.fn(async () => ({ enabled: false, hasKey: false, dailyLimit: null, usage: { dayCalls: 0, dayInputTokens: 0, monthCalls: 0, monthInputTokens: 0, lastCode: null, lastAt: null } })),
     setJevApiKey: vi.fn(async () => ({ enabled: true, hasKey: true, dailyLimit: null, usage: { dayCalls: 0, dayInputTokens: 0, monthCalls: 0, monthInputTokens: 0, lastCode: null, lastAt: null } })),
     disableJev: vi.fn(async () => ({ enabled: false, hasKey: false, dailyLimit: null, usage: { dayCalls: 0, dayInputTokens: 0, monthCalls: 0, monthInputTokens: 0, lastCode: null, lastAt: null } })),

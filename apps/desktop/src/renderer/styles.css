@@ -607,3 +607,11 @@ span.avatar-placeholder{background:#e6ecea;color:#6c817d}
 .acp-bot-test{margin-top:12px}
 .acp-bot-field-error{color:var(--danger);font-size:12px;margin:0 0 8px}
 .modal button.danger,.acp-bot-dialog .danger{background:var(--danger);border-color:var(--danger);color:#fff}
+.hermes-toolset-chips{display:flex;flex-wrap:wrap;gap:6px}
+.hermes-toolset-chip{border:1px solid var(--border);border-radius:999px;padding:2px 10px;font-size:12px}
+.hermes-tool-policy-stored{display:block;font-size:12px;overflow-wrap:anywhere}
+.hermes-tool-policy-input-row{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:12px}
+.hermes-tool-policy-input-row>label{display:block;margin:0;white-space:nowrap}
+.hermes-tool-policy-input-row .path-picker{min-width:0}
+.hermes-tool-policy-input-row .path-picker input{min-width:0}
+@media(max-width:640px){.hermes-tool-policy-input-row{grid-template-columns:minmax(0,1fr);gap:6px}}

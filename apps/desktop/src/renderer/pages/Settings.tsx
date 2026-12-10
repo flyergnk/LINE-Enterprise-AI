@@ -25,6 +25,7 @@ import { AcpBotSettings } from './AcpBotSettings.js';
 import { acpBotTextFor } from '../../desktop-acp-bot-copy.js';
 import { AgentPersonaSettings } from './AgentPersonaSettings.js';
 import { AgentResidentSettings } from './AgentResidentSettings.js';
+import { HermesToolPolicySettings } from './HermesToolPolicySettings.js';
 import { JevSettings } from './JevSettings.js';
 import { AutoStartSwitch } from './AutoStartSwitch.js';
 import { TodoAutoCaptureSwitch } from './TodoAutoCaptureSwitch.js';
@@ -612,6 +613,7 @@ export function Settings({ api, headingRef, defaultProvider = 'claude', provider
       : tab === 'agent' ? <div role="tabpanel" className="agent-settings">
       <div className="cards secondary-settings"><section className="panel agent-basics"><div className="panel-top"><h2>{desktopText('agentSettings')}</h2><div className="agent-basics-actions"><label>{desktopText('defaultAgent')}<select aria-label={desktopText('defaultAgent')} value={provider} onChange={(event) => { setProvider(event.target.value as AgentProvider); setProviderDirty(true); }}>{PROVIDER_OPTIONS.map((item) => <option key={item} value={item}>{providerLabel(item)}</option>)}</select></label><button className="primary" disabled={!workspace.trim() || agentSaving} onClick={() => void saveAgentSettings()}>{agentSaving ? desktopText('saving') : desktopText('save')}</button></div></div>{agentAccountSources && <AgentAutoFailoverSwitch api={api} enabled={agentAutoFailoverEnabled} onStatus={setStatus} />}<div className="agent-login-row">{[...providers].sort((a, b) => PROVIDER_ORDER.indexOf(a.provider) - PROVIDER_ORDER.indexOf(b.provider)).map((item) => <section className="agent-login-panel" key={item.provider}><div className="panel-top"><h3>{providerLabel(item.provider)}</h3><span className="badge">{agentStatusLabel[item.status]}</span></div>{agentAccountSources && (item.provider === 'codex' || item.provider === 'claude') ?<AgentAccountSources api={api} provider={item.provider} sources={agentAccountSources} onStatus={setStatus} /> : <AgentProviderAuthControl api={api} providerStatus={item} onStatus={setStatus} />}</section>)}</div><div className="agent-setting-section agent-workspace-row"><label htmlFor="agent-workspace-path">{desktopText('workspace')}</label><div className="path-picker"><input id="agent-workspace-path" aria-label={desktopText('agentWorkspace')} value={workspace} onChange={(event) => setWorkspace(event.target.value)} placeholder={desktopText('forExampleDProjectsWorkspace')} /><button onClick={() => void chooseAgentWorkspace()}>{desktopText('chooseFolder')}</button></div></div>
         </section></div>
+      <HermesToolPolicySettings api={api} />
       <AgentPersonaSettings api={api} />
       {typeof api.mcpGetStatus === 'function' && <section className="panel mcp-settings">
         <div className="panel-top"><h2>{desktopText('mcpServerAndExternalAgentAuthorization')}</h2>
