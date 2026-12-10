@@ -52,6 +52,15 @@
 - 新檔 `agent-service-hermes.test.ts`：7 個 fake harness 案例（one-shot 派工成功＋codex 逾時、專用逾時共用、排程 job、PROVIDER_LIMIT／HERMES_ACCOUNT_UNSUPPORTED 安全收斂、RATE_LIMITED 不建重試輪、claude 路由回歸）；trigger-router +4、line-service +2。
 - 主代理獨立驗證：typecheck 全綠；agent-bridge 450 維持；目標三套件 178 通過 0 失敗（46 跳過皆既有環境性，修改前後一致）；274 新增行（含新檔）碼點級掃描零命中。
 
+## 2026-12-10 階段④a：hermes 選擇器與狀態面板接通（commit 715d0ca）
+
+- `providerLabel.ts`：`PROVIDER_OPTIONS` 加 'hermes' → defaultAgent 下拉、AgentRoom 逐室、ScheduleForm 助理下拉、Jobs 篩選自動生效（查證：ScheduleForm／AgentRoom 本來就走 PROVIDER_OPTIONS，選擇器邏輯未改）。
+- `provider-auth.ts`：初始探測加 'hermes'（profile 目錄檢查、零 spawn；agy 維持刻意不探測）。`connected-facade.ts`：探測呼叫處 quotaAccount 只給 codex／claude（比照 judgeAccount 模式）；`distillRetired`  provider 循環加 'hermes'；`conversation-service.ts` `RetiredGenerations` 型別加 'hermes'。
+- 移除兩處過時 stub（階段①殘留）：`line-login.ts` 的 hermes refresh 從硬編碼「尚未接入」改走 bridge `agentRefreshStatus('hermes')` 真實檢查；`health-service.ts` 的 hermes not_installed 佔位移除、統一 generic unknown。
+- `AgentProviderAuthControl.tsx`：hermes 面板顯示狀態明細、無登入／登出／帳號操作（App.test 斷言徽章「尚未登入」＋detail＋零按鈕）。
+- 主代理獨立驗證：typecheck 0；agent-bridge 451 維持；動到的 5 測試檔 317 通過 27 既有跳過 0 失敗；82 新增行碼點級掃描零命中。
+- 已知 Cosmetic 債：hermes 面板 detail 直接顯示 bridge 英文原文（'The dedicated Hermes profile is missing.'），與「介面繁中」政策不符→後續小包處理（renderer 對 hermes 狀態映射繁中文案，需四語言 copy key）。
+
 ## 已知缺口（後續包，本輪未做）
 
 - **judge()（包3 已修，commit 1c439ac）**：對 hermes 的 judge 呼叫在 `judge()` 早退 `HERMES_JUDGE_UNSUPPORTED`（在任何 spawn／resolve 之前）。實證依據：Hermes CLI v0.23.6 無真正零工具模式（`-t ''` 落回預設 toolsets、無空／none toolset、`--safe-mode` 保留內建工具），而 judge 契約核心是「零工具」；呼叫端（附件分類、todo judge、turn-review）對 reject 一律安全收斂（不回覆／todo 留 open）。hermes 聊天室的判斷呼叫目前為安全拒絕；若未來 Hermes 提供真正零工具模式，再審實行 hermesJudgeArguments。
