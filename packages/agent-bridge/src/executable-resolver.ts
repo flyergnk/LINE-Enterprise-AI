@@ -38,6 +38,8 @@ export class WindowsExecutableResolver implements ExecutableResolver {
       env.LOCALAPPDATA && join(env.LOCALAPPDATA,'Microsoft','WinGet'),
       // The official AGY (Antigravity CLI) install folder.
       env.LOCALAPPDATA && join(env.LOCALAPPDATA,'agy'),
+      // The Hermes Agent install folder (`hermes.exe` lives in its `bin` subfolder).
+      env.LOCALAPPDATA && join(env.LOCALAPPDATA,'hermes'),
       env.PROGRAMFILES && join(env.PROGRAMFILES,'nodejs'),
     ].filter((p):p is string=>Boolean(p));
     const trustedRoots=(await Promise.all((this.options.trustedRoots ?? defaults).map(p=>realpath(p).catch(()=>null)))).filter((p):p is string=>p!==null);
@@ -54,6 +56,8 @@ export class WindowsExecutableResolver implements ExecutableResolver {
     if(provider==='claude' && env.USERPROFILE) nativeCandidates.push(join(env.USERPROFILE,'.local','bin','claude.exe'));
     // AGY: the official install path is checked first, then the PATH folders (already in the list above).
     if(provider==='agy' && env.LOCALAPPDATA) nativeCandidates.unshift(join(env.LOCALAPPDATA,'agy','bin','agy.exe'));
+    // Hermes: the same official install path shape (`%LOCALAPPDATA%\hermes\bin\hermes.exe`), checked first.
+    if(provider==='hermes' && env.LOCALAPPDATA) nativeCandidates.unshift(join(env.LOCALAPPDATA,'hermes','bin','hermes.exe'));
     if(provider === 'codex') {
       for(const directory of directories) {
         nativeCandidates.push(join(directory,'node_modules','@openai','codex','node_modules','@openai','codex-win32-x64','vendor','x86_64-pc-windows-msvc','bin','codex.exe'));
@@ -67,8 +71,8 @@ export class WindowsExecutableResolver implements ExecutableResolver {
       const version=await this.version(file,[],provider,env);
       if(version) return {file,prefixArgs:[],version,kind:'native'};
     }
-    // AGY has no npm shim: a missing native file means not installed.
-    if(provider==='agy') return null;
+    // AGY and Hermes have no npm shim: a missing native file means not installed.
+    if(provider==='agy'||provider==='hermes') return null;
     const packageName=provider==='codex'?'@openai/codex':'@anthropic-ai/claude-code';
     const entryRelative=provider==='codex'?'bin/codex.js':'cli.js';
     for(const directory of directories) {
@@ -106,6 +110,9 @@ export class WindowsExecutableResolver implements ExecutableResolver {
       if(result.code!==0) return null;
       // AGY: the version text format is not fixed. Any successful `--version` is accepted; the first x.y.z is the version.
       if(provider==='agy') return /(\d+\.\d+\.\d+)/.exec(result.stdout)?.[1] ?? 'unknown';
+      // Hermes: `--version` prints a banner line that must contain the product name and the semantic version, for
+      // example `Hermes Agent v0.23.6+3360.g13c2475 (2026.9.24) · stable`. Without the banner the file is not Hermes.
+      if(provider==='hermes') return /Hermes Agent v(\d+\.\d+\.\d+)/.exec(result.stdout)?.[1] ?? null;
       const match=result.stdout.trim().match(provider==='codex'?/^codex-cli (\d+\.\d+\.\d+)$/:/^(\d+\.\d+\.\d+) \(Claude Code\)$/);
       return match?.[1] ?? null;
     } catch {return null;}

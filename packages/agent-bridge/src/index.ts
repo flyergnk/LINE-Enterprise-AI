@@ -8,6 +8,7 @@ import {accountCredentialFile} from './account-directory.js';
 import {accountEnvironment,buildChildEnvironment,CLAUDE_BASH_FOREGROUND_MAX_MS,CLAUDE_GIT_BASH_PATH_ENV,gitBashPath,type AccountEnv,type AccountRef} from './child-environment.js';
 import {claudeArguments,ClaudeEvents,claudeResidentArguments,claudeResumeNotFound,type ClaudeToolHook} from './claude.js';
 import {codexArguments,codexResumeNotFound,CodexEvents,ELECTRON_RUN_AS_NODE_ENV,isValidCodexModel,type CodexPermissionHook} from './codex.js';
+import {hermesArguments} from './hermes.js';
 import {extensionEnvironment} from './extensions.js';
 import {projectInstructionDigest} from './project-instructions.js';
 import {AGY_JUDGE_TOOLS,claudeJudgeArguments,codexJudgeArguments,judgeInput,JUDGE_DEFAULT_TIMEOUT_MS,JUDGE_MAX_IMAGES,type JudgeRequest,type JudgeResult} from './judge.js';
@@ -653,9 +654,14 @@ export class AgentCliBridge {
       const {env}=buildChildEnvironment(this.options.environment ?? process.env);
       const codexHook=this.options.codexPermissionHook;
       const hookOptions=codexHook?{permissionHook:{runtime:codexHook.runtime,script:codexHook.script}}:{};
+      // The one-shot arguments of the provider: Codex, Hermes or Claude. A Hermes job follows the Codex one-shot
+      // model: one `hermes chat` run per job, a multi-turn job resumes the stored session with `--resume`.
+      const providerArguments=executionRequest.provider==='codex'?codexArguments(executionRequest,workspace,hookOptions)
+        :executionRequest.provider==='hermes'?hermesArguments(executionRequest)
+        :this.spillClaude(claudeArguments(executionRequest,{toolHook:this.claudeToolHook()}));
       const child=this.runner.start({
         ...(Object.keys(accountEnv).length?{accountEnv}:{}),
-        file:executable.file, args:[...executable.prefixArgs,...(executionRequest.provider==='codex'?codexArguments(executionRequest,workspace,hookOptions):this.spillClaude(claudeArguments(executionRequest,{toolHook:this.claudeToolHook()})))],
+        file:executable.file, args:[...executable.prefixArgs,...providerArguments],
         cwd:workspace, input:request.prompt, env, ...(executionRequest.mcp?{mcpToken:executionRequest.mcp.token}:{}),
         ...(()=>{
           const extraEnv={...(executionRequest.extensions?extensionEnvironment(executionRequest):{}),...(executionRequest.provider==='claude'?this.claudeChildExtraEnvironment():{}),
@@ -671,10 +677,14 @@ export class AgentCliBridge {
       })();
       // Observe failures immediately, even while stdout is idle or the consumer pauses.
       void diagnostics.catch(()=>{void child.cancel().catch(()=>{});});
+      // Stage 2b adds the Hermes stream-json parser; until then a Hermes run is never dispatched (stage 3 gates it)
+      // and the Claude parser stays the neutral fallback.
       const parser=request.provider==='codex'?new CodexEvents():new ClaudeEvents();
       let terminal:AgentEvent|undefined;
       let timedOut=false;
-      const timer=request.provider==='codex' && runOptions?.timeoutMs!==undefined
+      // A Hermes job shares the Codex one-shot timeout: the wall-clock ceiling is the runner terminating the
+      // process (this CLI version has no `--run-budget` option).
+      const timer=(request.provider==='codex'||request.provider==='hermes') && runOptions?.timeoutMs!==undefined
         ?setTimeout(()=>{timedOut=true;void child.cancel().catch(()=>{});},runOptions.timeoutMs):undefined;
       /** CliTalkAgent: a timeout keeps the replies already received. Without any reply it is a TIMEOUT failure. */
       const timeoutEvent=():AgentEvent=>{
@@ -988,6 +998,7 @@ export {ACCOUNT_MARKER,accountCredentialFile,accountDirectory,createAccountDirec
 export {accountEnvironment} from './child-environment.js';
 export type {AccountEnv,AccountRef} from './child-environment.js';
 export {AgyRun,agyArguments,agyFailureEvent,agyMcpServerName,agyPermissionOption,agyPermissionVerdict,agySessionMeta,cleanupAgyConversations,writeAgySettings,agyResolvedPermissionVerdict,agyRealPath,agyPromptText,parseAgyUsageOutput,AGY_SETTINGS,AGY_DATA_DIRECTORY,AGY_CONVERSATION_MAX_AGE_MS,AGY_SETTINGS_FILE} from './agy.js';
+export {HERMES_PROFILE,HERMES_SOURCE,HERMES_INLINE_QUERY_MAX_CHARS,hermesArguments,type HermesArgumentsOptions} from './hermes.js';
 export type {AgyAcpClient,AgyPermissionVerdict,AgyRunInput} from './agy.js';
 export {AcpClient,AcpError,ACP_PROTOCOL_VERSION} from './acp/index.js';
 export type {AcpStartOptions,AcpOpenSessionOptions,AcpPromptOptions,AcpPromptResult,AcpAgentInfo,AcpAuthMethod,AcpContentBlock,AcpErrorCode,AcpHttpMcpServer,AcpPermissionDecision,AcpPermissionOption,AcpPermissionOptionKind,AcpPermissionRequest,AcpSessionUpdate,AcpStopReason,AcpToolKind} from './acp/index.js';
