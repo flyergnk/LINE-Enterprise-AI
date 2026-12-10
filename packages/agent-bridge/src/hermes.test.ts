@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import type {AgentEvent, AgentRunRequest, AgentToolPolicy} from '@line-agent/contracts';
 import {AgentCliBridge} from './index.js';
-import {HERMES_INLINE_QUERY_MAX_CHARS, HERMES_PROFILE, hermesArguments} from './hermes.js';
+import {HERMES_INLINE_QUERY_MAX_CHARS, HERMES_PROFILE, hermesArguments, HermesEvents} from './hermes.js';
 import {WindowsExecutableResolver} from './executable-resolver.js';
 import type {ProcessRunner, ProcessSpec, RunningProcess} from './process-runner.js';
 import {cleanup, fixtures, temporaryDirectory} from './test-support.js';
@@ -90,7 +90,7 @@ describe('Hermes executable resolution',()=>{
 describe('Hermes bridge launch',()=>{
   it('launches the one-shot Hermes run with the job prompt on stdin',async()=>{
     let specification:ProcessSpec|undefined;
-    // The simulated stream-json lines of the echo scenario (the real schema arrives with the stage 2b parser).
+    // The simulated stream-json lines of the echo scenario (the real v0.23.6 schema).
     const lines=[
       JSON.stringify({type:'system',subtype:'init',model:'synthetic',session_id:'',timestamp:1}),
       JSON.stringify({type:'tool_use',name:'fake_tool',tool_call_id:'call_fake_1',input:{echo:'Hello'},timestamp:2}),
@@ -105,8 +105,41 @@ describe('Hermes bridge launch',()=>{
     expect(specification?.args).toEqual([join(fixtures,'hermes-cli.cjs'),'echo','-p',HERMES_PROFILE,'chat','-q','Hello','--format','stream-json','--source','tool']);
     expect(specification?.input).toBe('Hello');
     expect(specification?.cwd).toBe(await realpath(root));
-    // Until stage 2b the Claude parser is the fallback; a successful run still ends in a completed event.
-    expect(events.at(-1)?.type).toBe('completed');
+    // The Hermes parser reports the tools, the text deltas, the session of the final result and the completed event.
+    expect(events.map(event=>event.type)).toEqual(['tool_started','text_delta','started','completed']);
+    expect(events[0]).toMatchObject({type:'tool_started',toolName:'使用工具：fake_tool',toolUseId:'call_fake_1'});
+    expect(events[2]).toMatchObject({type:'started',externalSessionId:'local-8afb65d5898314a57f77c0716f2c5cfc4b48496d18c0f43e1b6c9c48cb4894c8'});
+    expect(events[3]).toMatchObject({type:'completed',finalText:'{}',usage:{inputTokens:1,outputTokens:2}});
+    await instance.shutdown();
+  });
+  it('reassembles events split across stdout chunks',async()=>{
+    // One result line split in two chunks, cut inside a multi-byte character.
+    const line=Buffer.from(JSON.stringify({type:'result',session_id:'local-8afb65d5898314a57f77c0716f2c5cfc4b48496d18c0f43e1b6c9c48cb4894c8',exit_code:0,text:'前半後半',timestamp:1})+'\n');
+    const cut=line.indexOf(Buffer.from('前','utf8'))+1;
+    const instance=new AgentCliBridge({enabled:true,workspaceRoots:[root],
+      resolver:{resolve:async()=>({file:process.execPath,prefixArgs:[],version:'0.23.6',kind:'native'})},
+      runner:{start(){return {stdout:(async function*(){yield line.subarray(0,cut);yield line.subarray(cut);})(),stderr:(async function*(){})(),exited:Promise.resolve({code:0,signal:null}),cancel:async()=>undefined};}}});
+    const events=await collect(instance.run(hermesRequest(root)));
+    expect(events.at(-1)).toMatchObject({type:'completed',finalText:'前半後半'});
+    await instance.shutdown();
+  });
+  it('reports MISSING_TERMINAL when the stream ends without a result',async()=>{
+    const lines=[JSON.stringify({type:'system',subtype:'init',model:'synthetic',session_id:'',timestamp:1}),JSON.stringify({type:'text',text:'合成中斷回覆',timestamp:2})];
+    const instance=new AgentCliBridge({enabled:true,workspaceRoots:[root],
+      resolver:{resolve:async()=>({file:process.execPath,prefixArgs:[],version:'0.23.6',kind:'native'})},
+      runner:{start(){return fakeChild(lines,0);}}});
+    const events=await collect(instance.run(hermesRequest(root)));
+    expect(events.map(event=>event.type)).toEqual(['text_delta','failed']);
+    expect(events.at(-1)).toMatchObject({type:'failed',code:'MISSING_TERMINAL',hadToolActivity:false,hadEffectiveOutput:true});
+    await instance.shutdown();
+  });
+  it('reports CLI_EXIT when the run is killed without a result',async()=>{
+    const lines=[JSON.stringify({type:'system',subtype:'init',model:'synthetic',session_id:'',timestamp:1}),JSON.stringify({type:'text',text:'合成中斷回覆',timestamp:2})];
+    const instance=new AgentCliBridge({enabled:true,workspaceRoots:[root],
+      resolver:{resolve:async()=>({file:process.execPath,prefixArgs:[],version:'0.23.6',kind:'native'})},
+      runner:{start(){return fakeChild(lines,1);}}});
+    const events=await collect(instance.run(hermesRequest(root)));
+    expect(events.at(-1)).toMatchObject({type:'failed',code:'CLI_EXIT',hadToolActivity:false,hadEffectiveOutput:true});
     await instance.shutdown();
   });
   it('fails with NOT_INSTALLED when the resolver finds no Hermes executable',async()=>{
@@ -125,6 +158,83 @@ describe('Hermes bridge launch',()=>{
     const events=await collect(instance.runResident(hermesRequest(root),turn));
     expect(events.at(-1)).toMatchObject({type:'failed',code:'INVALID_REQUEST'});
     await instance.shutdown();
+  });
+});
+
+describe('HermesEvents parsing',()=>{
+  const SESSION='local-8afb65d5898314a57f77c0716f2c5cfc4b48496d18c0f43e1b6c9c48cb4894c8';
+  /** Feeds JSONL values to a fresh parser, the same shape as the bridge output-protocol tests. */
+  const parse=(lines:unknown[])=>{const parser=new HermesEvents();const events:AgentEvent[]=[];for(const line of lines) events.push(...parser.accept(line));return {parser,events};};
+  it('reports the session once and completes with the result text and token usage',()=>{
+    const {events}=parse([
+      {type:'system',subtype:'init',model:'synthetic',session_id:SESSION,timestamp:1},
+      {type:'text',text:'你'},
+      {type:'text',text:'好'},
+      {type:'result',session_id:SESSION,exit_code:0,text:'你好',tokens:{input:2,output:3,total:5,cache_read:1,cache_write:0},duration_ms:9,timestamp:2},
+    ]);
+    expect(events).toEqual([
+      {type:'started',externalSessionId:SESSION},
+      {type:'text_delta',text:'你'},
+      {type:'text_delta',text:'好'},
+      {type:'completed',finalText:'你好',usage:{inputTokens:2,outputTokens:3}},
+    ]);
+  });
+  it('takes the session from the final result when init carries none (the real v0.23.6 shape)',()=>{
+    const {events}=parse([
+      {type:'system',subtype:'init',model:'synthetic',session_id:'',timestamp:1},
+      {type:'result',session_id:SESSION,exit_code:0,text:'ok',timestamp:2},
+    ]);
+    expect(events.map(event=>event.type)).toEqual(['started','completed']);
+    expect(events[0]).toMatchObject({type:'started',externalSessionId:SESSION});
+  });
+  it('flushes the step text before a tool call and labels each tool',()=>{
+    const {parser,events}=parse([
+      {type:'text',text:'先'},
+      {type:'tool_use',name:'read_file',tool_call_id:'call_1',input:{path:'a.txt'},timestamp:1},
+      {type:'tool_result',name:'read_file',tool_call_id:'call_1',output:'{}',duration_ms:1,is_error:false,timestamp:2},
+      {type:'tool_use',name:'fake_tool',tool_call_id:'call_2',input:{},timestamp:3},
+      {type:'text',text:'答案'},
+      {type:'result',session_id:'',exit_code:0,text:'答案',timestamp:4},
+    ]);
+    expect(events).toEqual([
+      {type:'text_delta',text:'先'},
+      {type:'interim_text',text:'先'},
+      {type:'tool_started',toolName:'讀取檔案',toolUseId:'call_1'},
+      {type:'tool_started',toolName:'使用工具：fake_tool',toolUseId:'call_2'},
+      {type:'text_delta',text:'答案'},
+      {type:'completed',finalText:'答案'},
+    ]);
+    expect([parser.hadToolActivity,parser.hadEffectiveOutput]).toEqual([true,true]);
+  });
+  it('falls back to the accumulated deltas and fails when there is no text at all',()=>{
+    expect(parse([{type:'text',text:'累'},{type:'text',text:'積'},{type:'result',session_id:'',exit_code:0,text:'',timestamp:1}]).events.at(-1)).toEqual({type:'completed',finalText:'累積'});
+    expect(parse([{type:'result',session_id:'',exit_code:0,text:'   ',timestamp:1}]).events.at(-1)).toMatchObject({type:'failed',code:'NO_ASSISTANT_TEXT',detail:'no_assistant_text'});
+  });
+  it('fails on an error result and keeps the flags of the run',()=>{
+    const {parser,events}=parse([
+      {type:'tool_use',name:'fake_tool',tool_call_id:'c1',input:{},timestamp:1},
+      {type:'result',session_id:SESSION,exit_code:1,text:'',tokens:{input:0,output:0,total:0,cache_read:0,cache_write:0},duration_ms:1,timestamp:2,error:'synthetic failure'},
+    ]);
+    expect(events.map(event=>event.type)).toEqual(['tool_started','started','failed']);
+    expect(events[1]).toMatchObject({type:'started',externalSessionId:SESSION});
+    expect(events.at(-1)).toMatchObject({type:'failed',code:'PROVIDER_FAILED',message:expect.stringContaining('synthetic failure')});
+    expect(parser.hadToolActivity).toBe(true);
+  });
+  it('treats a non-zero exit without an error field as a failure',()=>{
+    expect(parse([{type:'result',session_id:'',exit_code:2,text:'x',timestamp:1}]).events.at(-1)).toMatchObject({type:'failed',code:'PROVIDER_FAILED'});
+  });
+  it('ignores events after the terminal result and tolerates invalid lines',()=>{
+    const {events}=parse([
+      1,'text',null,{type:'future_event',x:1},{type:'text'},{type:'text',text:5},
+      {type:'result',session_id:'',exit_code:0,text:'ok',tokens:'bad',timestamp:1},
+      {type:'text',text:'late'},{type:'result',session_id:'',exit_code:0,text:'late',timestamp:2},
+    ]);
+    expect(events).toEqual([{type:'completed',finalText:'ok'}]);
+  });
+  it('exposes the partial reply for the timeout path',()=>{
+    const {parser}=parse([{type:'text',text:'部分 '},{type:'text',text:'回覆'}]);
+    expect(parser.messageText).toBe('部分 回覆');
+    expect(parser.pendingFailure()).toBeUndefined();
   });
 });
 
@@ -156,5 +266,18 @@ describe('hermes-cli fixture',()=>{
     const last=JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '{}') as {type?:string;exit_code?:number;error?:string};
     expect(last).toMatchObject({type:'result',exit_code:1});
     expect(last.error).toBe('synthetic failure');
+  });
+  it('reassembles events written in split chunks on split',()=>{
+    const result=spawnSync(process.execPath,[join(fixtures,'hermes-cli.cjs'),'split'],{input:'Hello\n',encoding:'utf8'});
+    expect(result.status).toBe(0);
+    const events=result.stdout.split('\n').filter(Boolean).map(line=>JSON.parse(line) as Record<string,unknown>);
+    expect(events.map(event=>event.type)).toEqual(['system','tool_use','tool_result','text','result']);
+    expect(events.at(-1)).toMatchObject({type:'result',exit_code:0});
+  });
+  it('writes no result event on truncated',()=>{
+    const result=spawnSync(process.execPath,[join(fixtures,'hermes-cli.cjs'),'truncated'],{input:'',encoding:'utf8'});
+    expect(result.status).toBe(1);
+    const events=result.stdout.split('\n').filter(Boolean).map(line=>JSON.parse(line) as Record<string,unknown>);
+    expect(events.map(event=>event.type)).toEqual(['system','text']);
   });
 });

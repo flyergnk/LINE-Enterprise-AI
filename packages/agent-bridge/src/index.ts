@@ -8,7 +8,7 @@ import {accountCredentialFile} from './account-directory.js';
 import {accountEnvironment,buildChildEnvironment,CLAUDE_BASH_FOREGROUND_MAX_MS,CLAUDE_GIT_BASH_PATH_ENV,gitBashPath,type AccountEnv,type AccountRef} from './child-environment.js';
 import {claudeArguments,ClaudeEvents,claudeResidentArguments,claudeResumeNotFound,type ClaudeToolHook} from './claude.js';
 import {codexArguments,codexResumeNotFound,CodexEvents,ELECTRON_RUN_AS_NODE_ENV,isValidCodexModel,type CodexPermissionHook} from './codex.js';
-import {hermesArguments} from './hermes.js';
+import {hermesArguments,HermesEvents} from './hermes.js';
 import {extensionEnvironment} from './extensions.js';
 import {projectInstructionDigest} from './project-instructions.js';
 import {AGY_JUDGE_TOOLS,claudeJudgeArguments,codexJudgeArguments,judgeInput,JUDGE_DEFAULT_TIMEOUT_MS,JUDGE_MAX_IMAGES,type JudgeRequest,type JudgeResult} from './judge.js';
@@ -677,9 +677,9 @@ export class AgentCliBridge {
       })();
       // Observe failures immediately, even while stdout is idle or the consumer pauses.
       void diagnostics.catch(()=>{void child.cancel().catch(()=>{});});
-      // Stage 2b adds the Hermes stream-json parser; until then a Hermes run is never dispatched (stage 3 gates it)
-      // and the Claude parser stays the neutral fallback.
-      const parser=request.provider==='codex'?new CodexEvents():new ClaudeEvents();
+      // The stream-json parser of the provider. A Hermes run parses its own event schema (hermes.ts); the Claude
+      // parser stays the neutral fallback for any provider without one.
+      const parser=request.provider==='codex'?new CodexEvents():request.provider==='hermes'?new HermesEvents():new ClaudeEvents();
       let terminal:AgentEvent|undefined;
       let timedOut=false;
       // A Hermes job shares the Codex one-shot timeout: the wall-clock ceiling is the runner terminating the
@@ -688,7 +688,7 @@ export class AgentCliBridge {
         ?setTimeout(()=>{timedOut=true;void child.cancel().catch(()=>{});},runOptions.timeoutMs):undefined;
       /** CliTalkAgent: a timeout keeps the replies already received. Without any reply it is a TIMEOUT failure. */
       const timeoutEvent=():AgentEvent=>{
-        const text=parser instanceof CodexEvents?parser.messageText:'';
+        const text=parser instanceof CodexEvents||parser instanceof HermesEvents?parser.messageText:'';
         return text?{type:'completed',finalText:`回覆逾時，保留已收到的內容：\n\n${text}`,partial:true}:failed('TIMEOUT','The CLI did not finish in time.');
       };
       // CliTalkAgent should_retry_without_resume: the saved Codex thread is gone. The raw text is only tested, never shown.

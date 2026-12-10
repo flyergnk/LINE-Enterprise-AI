@@ -24,3 +24,10 @@
 - 新增合成假樁 `fixtures/hermes-cli.cjs`（事件 schema 與實測取樣逐項一致，含失敗 result）與 `hermes.test.ts` 17 項。主代理獨立驗證：typecheck 全綠；agent-bridge 全數 25 檔／428 測試通過；git diff --check 通過；遮罩與簡體掃描零命中。
 - 實測事件 schema（Hermes v0.23.6，取樣存於 scratch 目錄 events-normal.jsonl／events-tool.jsonl）：`system/init`、`tool_use`、`tool_result`、`text` 增量、終尾必發 `result`（含 session_id、exit_code、tokens 五欄、duration_ms、失敗含 error）；session id 格式 `local-<64hex>`。
 - 待辦與已知缺口：事件解析器②b；child-environment 的 accountEnvironment 無 hermes 分支（現落入 codex 分支會被賦 CODEX_HOME）與 accountLaunch 拒 managed 帳號須比照 agy（③）；管理者前置作業：建立 `line-enterprise-ai` Hermes profile 並設定本機端點。
+
+## 2026-12-10 階段②b：HermesEvents 事件解析器
+
+- `hermes.ts` 新增 `HermesEvents`（＋98 行）：JSONL 逐行解析、chunk 邊界半行接合；init 記 session id（為空時由終尾 `result.session_id` 補）；text 增量→`text_delta` 並累計 `messageText`；`tool_use`→先 flush 步驟文字為 `interim_text` 再吐 `tool_started`（工具名映射中文標籤：讀取檔案／搜尋中／執行指令／編輯檔案／未知為「使用工具：<name>」）；`tool_result` 僅記活動旗標；`result` 成功→`completed`（含 usage），exit_code 非零或含 error→`PROVIDER_FAILED`，完全無文字→`NO_ASSISTANT_TEXT`；非法行／未知 type 靜默忽略；斷尾由 index.ts 既有逾時／中斷路徑以 `messageText` 承接部分回覆、`pendingFailure()` 收斂。
+- `failure.ts`：`classifyProviderFailure` 的 name 聯集加 'hermes'，既有 provider 行為不變。
+- `index.ts`：`run()` 於 hermes 改用 `HermesEvents`。假樁新增 split（半行切分）與 truncated（斷尾）場景；`hermes.test.ts` 17→30 項。
+- 主代理獨立驗證：typecheck 全綠；agent-bridge 25 檔／441 測試通過（淨增 13）；git diff --check 通過；261 新增行遮罩零命中、47 個唯一 CJK 字元逐字為繁中。全庫 vitest 44 項失敗經分類皆既有／環境性（DB 閘門、symlink EPERM、toISOString 缺陷、正則漂移），agent-workspace 以乾淨 HEAD 重跑證實與本次無關。
