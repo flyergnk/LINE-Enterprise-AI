@@ -1006,7 +1006,7 @@ export type {AssistRequest,AssistResult,AssistFailureCode} from './assist.js';
 export {ACCOUNT_MARKER,accountCredentialFile,accountDirectory,createAccountDirectory,removeAccountDirectory} from './account-directory.js';
 export {accountEnvironment} from './child-environment.js';
 export type {AccountEnv,AccountRef} from './child-environment.js';
-export {AgyRun,agyArguments,agyFailureEvent,agyMcpServerName,agyPermissionOption,agyPermissionVerdict,agySessionMeta,cleanupAgyConversations,writeAgySettings,agyResolvedPermissionVerdict,agyRealPath,agyPromptText,parseAgyUsageOutput,AGY_SETTINGS,AGY_DATA_DIRECTORY,AGY_CONVERSATION_MAX_AGE_MS,AGY_SETTINGS_FILE} from './agy.js';
+export {AgyRun,agyCwdRoot,cleanupAgyCwds,agySystemPrompt,AGY_CWD_DIRECTORY,agyArguments,agyFailureEvent,agyMcpServerName,agyPermissionOption,agyPermissionVerdict,agySessionMeta,cleanupAgyConversations,writeAgySettings,agyResolvedPermissionVerdict,agyRealPath,agyPromptText,parseAgyUsageOutput,AGY_SETTINGS,AGY_DATA_DIRECTORY,AGY_CONVERSATION_MAX_AGE_MS,AGY_SETTINGS_FILE} from './agy.js';
 export {HERMES_PROFILE,HERMES_SOURCE,HERMES_INLINE_QUERY_MAX_CHARS,hermesArguments,type HermesArgumentsOptions} from './hermes.js';
 export type {AgyAcpClient,AgyPermissionVerdict,AgyRunInput} from './agy.js';
 export {AcpClient,AcpError,ACP_PROTOCOL_VERSION} from './acp/index.js';
