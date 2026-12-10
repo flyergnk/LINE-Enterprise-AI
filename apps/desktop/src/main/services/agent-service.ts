@@ -111,7 +111,7 @@ export interface AgentFailover {
 
 export interface AgentRunner {
   /**
-   * `options.timeoutMs` is a per-run time limit that only a Codex or AGY one-shot run uses (a partial reply is kept at the limit).
+   * `options.timeoutMs` is a per-run time limit that only a Codex, AGY or Hermes one-shot run uses (a partial reply is kept at the limit).
    * `options.systemPrompt` is the text that an AGY run appends to the AGY system prompt.
    * `options.judge` makes an AGY run a judge-type run: no MCP, every permission request refused, no partial text at a timeout.
    */
@@ -2041,8 +2041,9 @@ export class AgentService {
         if (accountSources) {
           try {
             // A worker job always runs on Codex: no provider switch (the router could pick Claude with more permission). When Codex is not
-            // available the run fails with its real error code.
-            if (failover && job.sourceType !== 'worker' && await failover.routing.enabled()) {
+            // available the run fails with its real error code. A Hermes job never enters the router either: Hermes is not in the
+            // rotation, and a failure of a Hermes job ends the job safely instead of moving it to another provider.
+            if (failover && job.provider !== 'hermes' && job.sourceType !== 'worker' && await failover.routing.enabled()) {
               const pending = scheduledRun ? null : await failover.pendingTurns.findByJob(job.jobId);
               routingPending = pending && pending.activeJobId === job.jobId ? pending : null;
               const decision = await failover.routing.routeFor({ job, ...(initialSessionKey ? { sessionKey: initialSessionKey } : {}),
@@ -2073,9 +2074,10 @@ export class AgentService {
                   }
                 }
               }
-            } else if (job.provider === 'agy') {
-              // Routing is off: an AGY job keeps AGY. AGY has no account source, so the job stores none.
-              account = { id: 'agy', kind: 'system' };
+            } else if (job.provider === 'agy' || job.provider === 'hermes') {
+              // Routing is off, or the job is a Hermes job: the job keeps its own provider. AGY and Hermes have no account
+              // source, so the job stores none; a Hermes failure ends this job and never moves to another provider.
+              account = { id: job.provider, kind: 'system' };
             } else {
               const row = initialSessionKey
                 ? await accountSources.get(await this.agents.bindSessionAccountSource(initialSessionKey, initialGeneration))
@@ -2093,10 +2095,12 @@ export class AgentService {
             continue;
           }
         }
-        turnContext = { job, queueKey: key, sessionKey: routedSessionKey, sessionGeneration: routedGeneration, sourceId: account.id,
+        // A Hermes job never joins the failover turn lifecycle: no pending row is opened, superseded or replayed for it,
+        // and a failure of it ends the job without a continuation on another provider.
+        if (job.provider !== 'hermes') turnContext = { job, queueKey: key, sessionKey: routedSessionKey, sessionGeneration: routedGeneration, sourceId: account.id,
           userText: [job.prompt, ...foldedJobs.map((folded) => folded.prompt)].join('\n') };
         // CliTalkAgent supersede_matching: a resent text replaces the open pending rows of the chat. A continuation job does not.
-        if (this.failoverTurns && !routingPending) await this.failoverTurns.supersede(turnContext);
+        if (this.failoverTurns && turnContext && !routingPending) await this.failoverTurns.supersede(turnContext);
         if (routingFailure && failover) {
           // CliTalkAgent chat.rs 1370-1390: a turn that finds no route is kept as an exhausted pending turn, so a recovery can run it again.
           // A scheduled run keeps none (plan D25). A turn that is already pending keeps its row.
@@ -2113,8 +2117,8 @@ export class AgentService {
           const projection = await this.agents.failJob(job.jobId);
           if (projection) { execution.terminal = true; this.publishLifecycle(projection); this.sendReaction(execution, 'SAD', 'failed'); await this.onEvent?.(job.jobId, event); }
           if (job.sourceType === 'line') this.sendFailoverNotice(job, routingFailure.text);
-          // A continuation that finds no route again goes back to exhausted.
-          if (this.failoverTurns) await this.failoverTurns.afterFailure(turnContext, event);
+          // A continuation that finds no route again goes back to exhausted. A Hermes job never reaches this block.
+          if (this.failoverTurns && turnContext) await this.failoverTurns.afterFailure(turnContext, event);
           continue;
         }
         const sessionKey = routedSessionKey;
@@ -2170,8 +2174,9 @@ export class AgentService {
           if (current?.status === 'running') { const projection = await this.agents.cancelJobForKey(key, job.jobId); if (projection) this.publishLifecycle(projection); }
           continue;
         }
-        // Claude and AGY LINE and room jobs run on a resident process; schedule runs and Codex keep the one-shot path.
+        // Claude and AGY LINE and room jobs run on a resident process; schedule runs, Codex and Hermes keep the one-shot path.
         // A resident AGY process is one `agy acp` process with an open ACP session (bridge: agy-resident.ts).
+        // The bridge rejects a resident Hermes run (INVALID_REQUEST), so a Hermes job never reaches runResident.
         const resident = (job.provider === 'claude' || job.provider === 'agy') && !isolatedRun && sessionKey !== undefined
           && typeof this.bridge.runResident === 'function';
         let runRequest = request;
@@ -2191,7 +2196,9 @@ export class AgentService {
         const codexOneShot = job.provider === 'codex' && !isolatedRun;
         // An AGY job of a chat or the room that has no resident process has the same turn timeout as a Codex one-shot job.
         const agyOneShot = job.provider === 'agy' && !isolatedRun && !resident;
-        const codexTimeoutMs = codexOneShot || agyOneShot ? this.residentOptions.residentTurnTimeoutMs ?? RESIDENT_TURN_TIMEOUT_MS : undefined;
+        // A Hermes job of a chat or the room is one-shot only (never resident) and shares the Codex one-shot timeout.
+        const hermesOneShot = job.provider === 'hermes' && !isolatedRun;
+        const codexTimeoutMs = codexOneShot || agyOneShot || hermesOneShot ? this.residentOptions.residentTurnTimeoutMs ?? RESIDENT_TURN_TIMEOUT_MS : undefined;
         // The AGY system prompt (MCP skill, output channel, identity block, no-local-file-memory rule). Set in the MCP block below.
         let agySystemPrompt: string | undefined;
         let residentTurn: ResidentTurnOptions | undefined;

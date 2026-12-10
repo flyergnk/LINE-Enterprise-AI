@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { InboundEnvelope } from '@line-agent/contracts';
 import { modelReply, normalizeModelArgument, normalizeModelForProvider, parseModelCommand } from './model-command.js';
-import { composeMentionOnlyPrompt, hasOwnMention, isFolderCommandText, isFreeCommandText, KNOWN_SLASH_COMMANDS, MENTION_ONLY_INSTRUCTION, parseAgentSwitch, parseFolderCommand,
+import { composeMentionOnlyPrompt, hasOwnMention, isFolderCommandText, isFreeCommandText, KNOWN_SLASH_COMMANDS, MENTION_ONLY_INSTRUCTION, parseAgentPromptPrefix, parseAgentSwitch, parseFolderCommand,
   parseFreeCommand, parsePersonaCommand, parseRulesCommand, PERMISSION_COMMAND_PATTERN, routeTrigger, type TriggerContext } from './trigger-router.js';
 
 const envelope = (overrides: Partial<InboundEnvelope> = {}): InboundEnvelope => ({
@@ -432,5 +432,28 @@ describe('group admin routing', () => {
 describe('/agent agy', () => {
   it('parses agy', () => {
     expect(parseAgentSwitch('/agent agy')).toEqual({ provider: 'agy' });
+  });
+});
+
+describe('/agent hermes', () => {
+  it('parses hermes case-insensitively, and nothing with content', () => {
+    expect(parseAgentSwitch('/agent hermes')).toEqual({ provider: 'hermes' });
+    expect(parseAgentSwitch(' /AGENT Hermes ')).toEqual({ provider: 'hermes' });
+    expect(parseAgentSwitch('/agent hermes fix this')).toBeNull();
+  });
+  it('parses the Hermes prompt prefix', () => {
+    expect(parseAgentPromptPrefix('/agent hermes fix this')).toEqual({ provider: 'hermes', prompt: 'fix this' });
+  });
+  it('routes a bare switch of the Primary Administrator; a served member gets the usage hint', () => {
+    const mention = { mentionIds: ['agent-mid'], mentionRanges: [{ start: 0, end: 6, userId: 'agent-mid' }] };
+    expect(routeTrigger(envelope({ text: '@Agent /agent hermes', ...mention }), { ...context, senderIsPrimaryAdmin: true, primaryAdmin: true }))
+      .toEqual({ type: 'agent_provider', provider: 'hermes' });
+    expect(routeTrigger(envelope({ text: '@Agent /agent hermes', ...mention }), context))
+      .toEqual({ type: 'agent_usage', provider: 'hermes' });
+  });
+  it('routes a member prompt with the Hermes prefix as a Hermes prompt', () => {
+    const mention = { mentionIds: ['agent-mid'], mentionRanges: [{ start: 0, end: 6, userId: 'agent-mid' }] };
+    expect(routeTrigger(envelope({ text: '@Agent /agent hermes fix this', ...mention }), context))
+      .toEqual({ type: 'prompt', provider: 'hermes', prompt: 'fix this' });
   });
 });

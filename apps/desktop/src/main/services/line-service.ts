@@ -108,7 +108,7 @@ export type ConversationControl = Pick<ConversationService, 'receive' | 'respond
 
 type FreeDispatch = { command: FreeCommand } | { message: true };
 type AgentDispatch = Extract<TriggerDecision, { type: 'agent_provider' | 'agent_usage' | 'agent_model' }>;
-const providerLabel = (provider: AgentProvider): string => provider === 'codex' ? 'Codex' : provider === 'agy' ? 'AGY' : 'Claude';
+const providerLabel = (provider: AgentProvider): string => provider === 'codex' ? 'Codex' : provider === 'agy' ? 'AGY' : provider === 'hermes' ? 'Hermes' : 'Claude';
 
 export class LineService {
   private readonly bindings = new Map<string, BoundWorker>();
@@ -615,7 +615,7 @@ export class LineService {
     } catch (error) { this.reportFailure('persist', error); }
   }
 
-  /** Primary Administrator's `/agent claude|codex|default`, or the usage hint for a served non-administrator. */
+  /** Primary Administrator's `/agent claude|codex|agy|hermes|default`, or the usage hint for a served non-administrator. */
   private async applyAgentCommand(binding: BoundWorker, key: WritableConversationKey, messageId: string, senderId: string, dispatch: AgentDispatch): Promise<void> {
     if (dispatch.type === 'agent_model') {
       await this.applyModelCommand(binding, key, messageId, dispatch.command);

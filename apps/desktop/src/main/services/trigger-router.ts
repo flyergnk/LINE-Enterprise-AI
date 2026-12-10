@@ -319,9 +319,9 @@ export type TriggerDecision =
   | MemoryCommand
   | { type: 'free_message' };
 
-/** Bare `/agent claude|codex|default` (already trimmed, mention removed); anything with content is a prompt instead. */
+/** Bare `/agent claude|codex|agy|hermes|default` (already trimmed, mention removed); anything with content is a prompt instead. */
 export function parseAgentSwitch(text: string): { provider: AgentProvider | 'default' } | null {
-  const match = /^\/agent\s+(codex|claude|agy|default)\s*$/i.exec(text.trim());
+  const match = /^\/agent\s+(codex|claude|agy|hermes|default)\s*$/i.exec(text.trim());
   return match ? { provider: match[1]!.toLowerCase() as AgentProvider | 'default' } : null;
 }
 
@@ -439,10 +439,11 @@ function routeNormalTrigger(envelope: InboundEnvelope, context: TriggerContext):
 }
 
 /**
- * `/agent codex <text>` or `/agent claude <text>` (the text may be empty): the provider and the text without the prefix.
+ * `/agent codex <text>`, `/agent claude <text>`, `/agent agy <text>` or `/agent hermes <text>` (the text may be empty):
+ * the provider and the text without the prefix.
  * Null when the text has no such prefix. The routing and the conversation Session use this one parser.
  */
 export function parseAgentPromptPrefix(text: string): { provider: AgentProvider; prompt: string } | null {
-  const command = /^\/agent\s+(codex|claude|agy)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  const command = /^\/agent\s+(codex|claude|agy|hermes)(?:\s+([\s\S]*))?$/i.exec(text.trim());
   return command ? { provider: command[1]!.toLowerCase() as AgentProvider, prompt: (command[2] ?? '').trim() } : null;
 }

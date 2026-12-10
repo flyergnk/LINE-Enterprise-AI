@@ -502,6 +502,18 @@ describe('LineService group mention authorization fast path', () => {
       expect(sentTexts(h.commands)).toContain('Add what you want done after /agent claude');
     });
 
+    it('switches the chat to Hermes and confirms it with the Hermes name', async () => {
+      const h = await run({ primary: true }, mentioned('@Agent /agent hermes'));
+      expect(h.providerChanges).toEqual(['hermes']);
+      expect(sentTexts(h.commands)).toContain('This chat now uses Hermes');
+    });
+
+    it('gives a served member the /agent hermes usage hint', async () => {
+      const h = await run({ primary: false }, mentioned('@Agent /agent hermes'));
+      expect(h.providerChanges).toEqual([]);
+      expect(sentTexts(h.commands)).toContain('Add what you want done after /agent hermes');
+    });
+
     it('treats /agent default from a non-administrator in an unserved room as ordinary text for the responder', async () => {
       const h = await run({ primary: false, friend: false }, mentioned('@Agent /agent default'));
       expect(h.providerChanges).toEqual([]);
