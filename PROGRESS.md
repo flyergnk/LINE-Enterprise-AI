@@ -101,6 +101,15 @@
 - 主代理獨立驗證：掃描零命中；typecheck 0；agent-bridge 467 維持；新 dispatch 6＋卡片 4＋Settings 批 96；App＋AgentResidentSettings 247＋3 既有跳過；desktop-i18n.test 6 失敗與 ④c 已證實的既有集合同名同因（硬編碼 747 指紋過時），非新增回歸——該檔清理屬既有技術債，處置留待使用者裁決。
 - 待辦：重建 dist＋重啟 app 讓卡片上線；DB 閘門測試需可丟棄 DB 環境才跑（已就緒）。
 
+### 階段⑦：逐用戶 Hermes 權限管理（7529695 ＋ bdc6c3c UI）
+
+- 使用者裁決：新用戶建檔預設＝零外部能力地板 `["todo"]`（源碼實證：`-t` 空清單落回全權限、未知 toolset 名 fail-closed，故真正的零工具不可表達）；用戶白名單直接生效（覆蓋全域政策）；profile `disabled_toolsets` 仍是最後一道牆；範圍僅 Hermes job。
+- ⑦a 資料層：migration 183 `user_tool_policies`（mid 主鍵、toolsets jsonb 預設 `["todo"]`＋三組 CHECK 已由真實集群實證防呆）＋`agent_jobs.requesting_mid`。直接聊天入庫（message-repository.findOrInsertLineJob 交易內）自動建檔：UID＋line_contacts 名稱（COALESCE 暱稱→顯示名，未知仍以 null 建檔）；跟進 job 繼承 requesting_mid。
+- 解析優先序（agent-service.resolveHermesToolsetsForJob）：用戶列（經 ⑥a 同源形態驗證）直接送達 > 全域 `hermes_tool_policy` > 內建預設；壞列固定原因碼 `HERMES_USER_TOOL_POLICY_INVALID` 落穿，讀取失敗沿用 READ 碼；無 requestingMid 的 job 完全不碰用戶表。
+- ⑦b 管理 UI：IPC 三動作（list/set/delete）＋Settings「用戶權限」分頁（列表、逐用戶白名單編輯、刪除＝重置預設、空狀態）＋四語言文案。
+- 驗證：typecheck 全綠；agent-bridge 467；hermes-tool-policy 8＋agent-service-hermes 18；repository 7/7（臨時 trust 集群 port 54330，測後拆除）；diff 掃描繁中零簡體。
+
+
 ## 已知缺口（後續包，本輪未做）
 
 - **judge()（包3 已修，commit 1c439ac）**：對 hermes 的 judge 呼叫在 `judge()` 早退 `HERMES_JUDGE_UNSUPPORTED`（在任何 spawn／resolve 之前）。實證依據：Hermes CLI v0.23.6 無真正零工具模式（`-t ''` 落回預設 toolsets、無空／none toolset、`--safe-mode` 保留內建工具），而 judge 契約核心是「零工具」；呼叫端（附件分類、todo judge、turn-review）對 reject 一律安全收斂（不回覆／todo 留 open）。hermes 聊天室的判斷呼叫目前為安全拒絕；若未來 Hermes 提供真正零工具模式，再審實行 hermesJudgeArguments。
