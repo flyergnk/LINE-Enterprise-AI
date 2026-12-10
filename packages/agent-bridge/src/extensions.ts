@@ -68,7 +68,7 @@ export function codexExtensionPlan(extensions:AgentRunExtensions|undefined):Code
 export const codexWebSearchOverrides=(extensions:AgentRunExtensions|undefined,webTools=false):string[]=>webTools||extensions?.tools.webSearch?['-c','web_search="live"']:[];
 
 /** Names of the extra MCP servers that the final provider configuration of a run contains (Claude `--mcp-config`, Codex `-c mcp_servers.*`). */
-export function extensionServerNames(provider:'claude'|'codex'|'agy',extensions:AgentRunExtensions|undefined):string[] {
+export function extensionServerNames(provider:'claude'|'codex'|'agy'|'hermes',extensions:AgentRunExtensions|undefined):string[] {
   // AGY has no extension servers (G1).
   if(provider==='agy') return [];
   if(provider==='claude') return Object.keys(claudeExtensionPlan(extensions).servers);

@@ -30,5 +30,12 @@
     "electron-builder": "^26.15.3",
     "typescript": "^5.9.0",
     "vitest": "^5.0.0"
+  },
+  "allowScripts": {
+    "electron-winstaller@5.4.0": true,
+    "onnxruntime-node@1.30.0": true,
+    "protobufjs@7.6.6": true,
+    "electron@44.7.2": true,
+    "esbuild@0.25.12": true
   }
 }

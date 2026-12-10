@@ -48,7 +48,7 @@ export const SafeDiagnosticSchema = z.object({
   category: z.enum(DIAGNOSTIC_CATEGORIES), recovery: z.enum(DIAGNOSTIC_RECOVERIES),
   reason: z.enum(DIAGNOSTIC_REASONS).optional(),
   failureKind: z.enum(DIAGNOSTIC_FAILURE_KINDS).optional(),
-  provider: z.enum(['codex', 'claude', 'agy']).optional(),
+  provider: z.enum(['codex', 'claude', 'agy', 'hermes']).optional(),
   detail: z.string().regex(DIAGNOSTIC_DETAIL_PATTERN).optional(),
   outcome: z.enum(['not_started', 'failed', 'unknown', 'recovered']).optional(),
   statusCode: z.number().int().min(-1_000_000_000).max(1_000_000_000).optional(),

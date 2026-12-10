@@ -6,7 +6,7 @@ import { AgentRunExtensionsSchema } from './agent-extensions.js';
 const IdSchema = z.string().min(1);
 const TimestampSchema = z.iso.datetime({ offset: true });
 
-export const AgentProviderSchema = z.enum(['codex', 'claude', 'agy']);
+export const AgentProviderSchema = z.enum(['codex', 'claude', 'agy', 'hermes']);
 export type AgentProvider = z.infer<typeof AgentProviderSchema>;
 
 /**

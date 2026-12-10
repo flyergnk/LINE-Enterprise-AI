@@ -29,7 +29,7 @@ export interface ReceiveMessageInput extends ConversationKey {
   messageId: string;
   kind: string;
   occurredAt: Date;
-  providerOverride?: 'codex' | 'claude' | 'agy';
+  providerOverride?: 'codex' | 'claude' | 'agy' | 'hermes';
   /** Default true: in a queued Session the message joins the active Turn. False: the message stays pending (it becomes the next Turn). */
   joinQueuedTurn?: boolean;
 }

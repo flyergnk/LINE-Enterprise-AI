@@ -4,6 +4,6 @@ import type { AgentProvider } from '@line-agent/contracts';
 export const PROVIDER_OPTIONS: readonly AgentProvider[] = ['claude', 'codex', 'agy'];
 
 /** Display name of an Agent provider. Every renderer label uses this function. */
-export function providerLabel(provider: AgentProvider): 'Claude' | 'Codex' | 'AGY' {
-  return provider === 'codex' ? 'Codex' : provider === 'agy' ? 'AGY' : 'Claude';
+export function providerLabel(provider: AgentProvider): 'Claude' | 'Codex' | 'AGY' | 'Hermes' {
+  return provider === 'codex' ? 'Codex' : provider === 'agy' ? 'AGY' : provider === 'hermes' ? 'Hermes' : 'Claude';
 }

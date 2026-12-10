@@ -5,7 +5,8 @@
  * State transitions return a new object. They never change their input.
  */
 
-export type FailoverProvider = 'claude' | 'codex' | 'agy';
+/** A provider that a route may name or prefer. Hermes joins the type in phase ① but is not in FAILOVER_PROVIDER_ORDER yet. */
+export type FailoverProvider = 'claude' | 'codex' | 'agy' | 'hermes';
 /** The order in which a provider is tried after the preferred one: Claude, Codex, AGY. The preferred provider is skipped. */
 export const FAILOVER_PROVIDER_ORDER: readonly FailoverProvider[] = ['claude', 'codex', 'agy'];
 export type FailureKind = 'quota_exhausted' | 'transient_rate_limit' | 'non_quota' | 'unknown';

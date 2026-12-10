@@ -24,7 +24,7 @@ const split=(values:readonly string[]):string[]=>values.flatMap(value=>value.spl
  * `request` needs `tools`, `workspacePath` and `extensions`. `mcp` is true when the run has the internal MCP endpoint.
  * `codexPermissionHook` is true when the bridge can start the Codex hook of a member job.
  */
-export function effectiveRunAccess(provider:'claude'|'codex'|'agy',request:Pick<AgentRunRequest,'tools'|'workspacePath'|'extensions'>,
+export function effectiveRunAccess(provider:'claude'|'codex'|'agy'|'hermes',request:Pick<AgentRunRequest,'tools'|'workspacePath'|'extensions'>,
   options:{mcp:boolean;codexPermissionHook:boolean}):RunAccess {
   const tools=request.tools;
   if(provider==='agy') return agyRunAccess(tools);

@@ -370,7 +370,7 @@ export const IpcRequestSchema = z.discriminatedUnion('type', [
 export type IpcRequest = z.infer<typeof IpcRequestSchema>;
 
 export const ComponentHealthSchema = z.strictObject({
-  name: z.enum(['database', 'lineWorker', 'codex', 'claude', 'agy']),
+  name: z.enum(['database', 'lineWorker', 'codex', 'claude', 'agy', 'hermes']),
   status: z.enum(['ready', 'degraded', 'stopped']),
   message: z.string().nullable(),
   lastSuccessAt: TimestampSchema.nullable(),

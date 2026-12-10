@@ -196,7 +196,7 @@ describe('snapshot hot path', () => {
     expect(conversationSql).toContain('latest.notification_projection latest_notification_projection');
     expect(conversationSql).not.toContain('latest.notification_raw latest_raw');
     expect(conversationSql).not.toContain('m.kind, m.raw,');
-    expect(snapshot.providers.map((provider) => provider.status)).toEqual(['unknown', 'unknown', 'unknown']);
+    expect(snapshot.providers.map((provider) => provider.status)).toEqual(['unknown', 'unknown', 'unknown', 'not_installed']);
     expect(snapshot.conversations).toContainEqual(expect.objectContaining({ chatId: 'g',
       latestMessagePreview: '圖面.pdf（下載中）', latestAttachmentStatus: 'downloading' }));
   });
@@ -501,7 +501,7 @@ database('authoritative health snapshot', () => {
     // The per-account legacy local-room rows are hidden: the shared Agent room is not an account conversation.
     expect(snapshot.conversations.some((conversation) => conversation.chatId === '__local_agent_room__')).toBe(false);
     expect(snapshot.jobs).toContainEqual(expect.objectContaining({ prompt: 'work' }));
-    expect(snapshot.providers).toHaveLength(3);
+    expect(snapshot.providers).toHaveLength(4);
   });
   it('projects only a selected completed Primary Admin monitor checkpoint while preserving Agent sync time', async () => {
     const accounts = new AccountRepository(pool);
@@ -580,6 +580,7 @@ database('authoritative health snapshot', () => {
       { provider: 'codex', status: 'unknown' },
       { provider: 'claude', status: 'unknown' },
       { provider: 'agy', status: 'unknown' },
+      { provider: 'hermes', status: 'not_installed' },
     ]);
     expect(snapshot.components).toContainEqual(expect.objectContaining({ name: 'codex', status: 'stopped' }));
   });
@@ -676,8 +677,8 @@ database('authoritative health snapshot', () => {
     const second = await health.snapshot();
 
     expect(calls).toEqual([]);
-    expect(first.providers.map((provider) => provider.status)).toEqual(['unknown', 'unknown', 'unknown']);
-    expect(second.providers.map((provider) => provider.status)).toEqual(['unknown', 'unknown', 'unknown']);
+    expect(first.providers.map((provider) => provider.status)).toEqual(['unknown', 'unknown', 'unknown', 'not_installed']);
+    expect(second.providers.map((provider) => provider.status)).toEqual(['unknown', 'unknown', 'unknown', 'not_installed']);
   });
   it('reflects a provider status only after an explicit authentication check', async () => {
     const health = new HealthService(pool);

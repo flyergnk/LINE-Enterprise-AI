@@ -728,9 +728,9 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     const row = (sourceId ? await accountSources.get(sourceId) : null) ?? await accountSources.effectiveDefault(provider);
     return { id: row.sourceId, kind: row.kind };
   };
-  /** The account of a judge call. AGY has no account source: its judge call has no account. */
+  /** The account of a judge call. AGY and Hermes have no account source: their judge call has no account. */
   const judgeAccount = async (provider: AgentProvider): Promise<{ id: string; kind: 'system' | 'managed' } | undefined> =>
-    provider === 'agy' ? undefined : quotaAccount(provider);
+    provider === 'agy' || provider === 'hermes' ? undefined : quotaAccount(provider);
   const settings = new SettingsRepository(options.pool);
   const jevUsage = new JevUsageTracker(settings);
   const jevSettings = options.secretStore ? new JevSettings(settings, options.secretStore, jevUsage) : undefined;
@@ -1305,6 +1305,12 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
       void Promise.resolve(publishSnapshot()).catch(() => undefined);
       return;
     }
+    // Hermes has no account source and no login probe yet: like AGY, its status goes to the provider status only.
+    if (auth.provider === 'hermes') {
+      applyProviderAuthStatus(health, auth);
+      void Promise.resolve(publishSnapshot()).catch(() => undefined);
+      return;
+    }
     const cliProvider = auth.provider;
     const cliAuth = { ...auth, provider: cliProvider };
     if (auth.sourceId !== undefined) accountSourceService?.record(auth.sourceId, cliAuth);
@@ -1360,6 +1366,8 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     const resetAt=event.quotaRecoveryAt??providerFailureResetAt(event.message,Date.parse(observedAt));
     // AGY has no account source, and the quota state table keys account sources: an AGY limit failure is kept in memory only.
     if(failedJob.provider==='agy') { agyAvailability.noteLimit(resetAt?Date.parse(resetAt):null); return; }
+    // Hermes has no account source and no quota state yet (phase ①): a limit failure has nowhere to be recorded, so it is dropped.
+    if(failedJob.provider==='hermes') return;
     // The failure belongs to the account source the job ran on (agent_jobs.account_source_id).
     const failedAccount=await quotaAccount(failedJob.provider,await agents.jobAccountSource(jobId));
     await providerQuota.recordQuotaFailure({sourceId:failedAccount.id,kind:'quota_exhausted',observedAt,recoveryAt:resetAt??null,

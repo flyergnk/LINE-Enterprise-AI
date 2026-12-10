@@ -645,6 +645,11 @@ export class LineService {
         await this.sendChatText(binding, key, '⚠️ AGY 不支援 /model，沒有任何設定被變更。（AGY_MODEL_UNSUPPORTED）', messageId);
         return;
       }
+      // Hermes pins its model in the trusted local profile: the command is refused with a fixed code, and nothing is stored.
+      if (provider === 'hermes') {
+        await this.sendChatText(binding, key, '⚠️ Hermes 不支援 /model，沒有任何設定被變更。（HERMES_MODEL_UNSUPPORTED）', messageId);
+        return;
+      }
       const read = () => provider === 'codex' ? this.settings.getConversationCodexModel(key) : this.settings.getConversationClaudeModel(key);
       const write = (model: string | null) => provider === 'codex' ? this.settings.setConversationCodexModel(key, model)
         : this.settings.setConversationClaudeModel(key, model as 'haiku' | 'sonnet' | 'opus' | null);

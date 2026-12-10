@@ -106,6 +106,12 @@ export async function handleLineLoginRequest(request: LineLoginRequest, deps: Li
       await publishSnapshot()();
       return accepted(request.requestId);
     }
+    if (request.provider === 'hermes') {
+      // Hermes has no account source and no login probe yet: it stays not installed until the Hermes bridge lands.
+      health.setProviderAuthStatus('hermes', { status: 'not_installed', detail: 'Hermes provider 尚未接入。' });
+      await publishSnapshot()();
+      return accepted(request.requestId);
+    }
     const auth = await options.agent.agentRefreshStatus(request.provider, await quotaAccount(request.provider));
     if (auth.status === 'error') options.audit?.failure({ ...diagnosticFailure('provider_auth', 'authenticate'), provider: request.provider });
     applyProviderAuthStatus(health, {provider:request.provider,...auth});

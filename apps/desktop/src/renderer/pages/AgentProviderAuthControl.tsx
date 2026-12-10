@@ -14,6 +14,8 @@ export function AgentProviderAuthControl({api,providerStatus,onStatus}: {
   const [busy,setBusy]=useState(false);
   // AGY has one Google login that the app does not manage: show a hint, no login or logout button.
   if(providerStatus.provider==='agy') return <p className="hint">{desktopText('agyLoginInTerminal')}</p>;
+  // Hermes has no app-managed login yet: no control until the settings page wires it in.
+  if(providerStatus.provider==='hermes') return null;
   const provider:'codex'|'claude'=providerStatus.provider;
   const providerName=providerLabel(provider);
   if(providerStatus.status==='not_installed') return null;
