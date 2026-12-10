@@ -61,6 +61,14 @@
 - 主代理獨立驗證：typecheck 0；agent-bridge 451 維持；動到的 5 測試檔 317 通過 27 既有跳過 0 失敗；82 新增行碼點級掃描零命中。
 - 已知 Cosmetic 債：hermes 面板 detail 直接顯示 bridge 英文原文（'The dedicated Hermes profile is missing.'），與「介面繁中」政策不符→後續小包處理（renderer 對 hermes 狀態映射繁中文案，需四語言 copy key）。
 
+## 2026-12-10 階段④b：環境檢查 Hermes 項目＋Dashboard＋指令說明（commit 1202365）
+
+- `environment-check-protocol.ts`：`ENVIRONMENT_ITEM_IDS` 加 'hermes'。`environment-check.ts`：`hermesProbe()`＝resolver 偵測 hermes.exe 安裝＋版本（比照 agyProbe：不 spawn、不讀登入）；`install('hermes')` 回 false（裁決：hermes 由本機安裝管理，無一鍵安裝動作）。`main.ts`：`hermesInstall` 接線比照 `agyInstall`（environmentBridge.health('hermes')）。
+- `EnvironmentCheck.tsx`：hermes 列 missing 時顯示四語言說明「Hermes Agent 由本機安裝與管理，應用不提供安裝程式。」取代安裝按鈕；`desktop-environment-copy.ts` hermesName／hermesPurpose／hermesInstallNote 四語言一次補齊。
+- `Dashboard.tsx`：optional agents 過濾加 hermes。`Settings.tsx`：cmdHelp 列補 `/agent agy`、`/agent hermes`（查證：四語言 cmdHelpAgentSwitch* 文案本就通用、無需改，過時的只有表格列）。
+- 新檔 `EnvironmentCheck.test.tsx`（ok／missing 兩案例）＋environment-check／Dashboard／Settings 測試補 hermes 案例。
+- 主代理獨立驗證：typecheck 0；agent-bridge 451 維持；動到的 4 測試檔 105 通過 0 失敗；新檔與 diff 新增行碼點級掃描零命中。
+
 ## 已知缺口（後續包，本輪未做）
 
 - **judge()（包3 已修，commit 1c439ac）**：對 hermes 的 judge 呼叫在 `judge()` 早退 `HERMES_JUDGE_UNSUPPORTED`（在任何 spawn／resolve 之前）。實證依據：Hermes CLI v0.23.6 無真正零工具模式（`-t ''` 落回預設 toolsets、無空／none toolset、`--safe-mode` 保留內建工具），而 judge 契約核心是「零工具」；呼叫端（附件分類、todo judge、turn-review）對 reject 一律安全收斂（不回覆／todo 留 open）。hermes 聊天室的判斷呼叫目前為安全拒絕；若未來 Hermes 提供真正零工具模式，再審實行 hermesJudgeArguments。
