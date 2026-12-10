@@ -31,3 +31,11 @@
 - `failure.ts`：`classifyProviderFailure` 的 name 聯集加 'hermes'，既有 provider 行為不變。
 - `index.ts`：`run()` 於 hermes 改用 `HermesEvents`。假樁新增 split（半行切分）與 truncated（斷尾）場景；`hermes.test.ts` 17→30 項。
 - 主代理獨立驗證：typecheck 全綠；agent-bridge 25 檔／441 測試通過（淨增 13）；git diff --check 通過；261 新增行遮罩零命中、47 個唯一 CJK 字元逐字為繁中。全庫 vitest 44 項失敗經分類皆既有／環境性（DB 閘門、symlink EPERM、toISOString 缺陷、正則漂移），agent-workspace 以乾淨 HEAD 重跑證實與本次無關。
+
+## 待裁決（2026-12-10，裁決前不動工）
+
+下一步優先順序（使用者逾時未選，選項與影響如下）：
+
+1. 先排 C 線試跑（建議）：建 `line-enterprise-ai` Hermes profile → 開 app 首次精靈（需專用 LINE 測試帳號，使用者要在場）→ 設定頁註冊 hermes ACP Bot（command＝`hermes.exe`，args 含 `acp`）→「測試連線」。零程式碼、最快見实物；期間階段③暫停。
+2. 繼續派階段③（A 線）：agent-service 派工分流＋child-environment／帳號邊界，接通「LINE 一般訊息自動派工给 hermes」；C 試跑之後再排。影響：動核心派工檔案，工時最大的一段。
+3. 兩條同時：③照派背景，C 試跑另行約時間。影響：本機同時有兩條 hermes 接入路徑，除錯時需區分來源。
