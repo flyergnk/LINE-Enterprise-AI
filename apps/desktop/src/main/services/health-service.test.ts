@@ -196,7 +196,7 @@ describe('snapshot hot path', () => {
     expect(conversationSql).toContain('latest.notification_projection latest_notification_projection');
     expect(conversationSql).not.toContain('latest.notification_raw latest_raw');
     expect(conversationSql).not.toContain('m.kind, m.raw,');
-    expect(snapshot.providers.map((provider) => provider.status)).toEqual(['unknown', 'unknown', 'unknown', 'not_installed']);
+    expect(snapshot.providers.map((provider) => provider.status)).toEqual(['unknown', 'unknown', 'unknown', 'unknown']);
     expect(snapshot.conversations).toContainEqual(expect.objectContaining({ chatId: 'g',
       latestMessagePreview: '圖面.pdf（下載中）', latestAttachmentStatus: 'downloading' }));
   });
@@ -580,7 +580,7 @@ database('authoritative health snapshot', () => {
       { provider: 'codex', status: 'unknown' },
       { provider: 'claude', status: 'unknown' },
       { provider: 'agy', status: 'unknown' },
-      { provider: 'hermes', status: 'not_installed' },
+      { provider: 'hermes', status: 'unknown' },
     ]);
     expect(snapshot.components).toContainEqual(expect.objectContaining({ name: 'codex', status: 'stopped' }));
   });

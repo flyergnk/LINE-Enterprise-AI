@@ -454,6 +454,24 @@ describe('Schedules form defaults and pickers', () => {
     expect(within(dialog).getByRole('switch', { name: '啟用' })).toBeTruthy();
   });
 
+  it('offers Hermes in the assistant select and submits it with the schedule', async () => {
+    const { api } = setup({ providers: [
+      { provider: 'claude', status: 'logged_in', detail: null },
+      { provider: 'codex', status: 'logged_in', detail: null },
+      { provider: 'agy', status: 'unknown', detail: null },
+      { provider: 'hermes', status: 'logged_in', detail: null },
+    ] });
+    const dialog = await openNew();
+    const select = within(dialog).getByLabelText('助理') as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual(['Claude', 'Codex', 'AGY', 'Hermes']);
+    fireEvent.change(select, { target: { value: 'hermes' } });
+    setField('標題', 'Hermes 排程');
+    setField('指令', '做事');
+    save();
+    await waitFor(() => expect(api.createAgentSchedule).toHaveBeenCalledTimes(1));
+    expect(lastCreate(api)).toMatchObject({ provider: 'hermes' });
+  });
+
   it('offers 隨機延後 with 不延後 and 最多 1..5 分鐘, defaults new schedules to 5, hints it in the next-run line and submits it', async () => {
     const { api } = setup();
     const dialog = await openNew();

@@ -14,8 +14,8 @@ export function AgentProviderAuthControl({api,providerStatus,onStatus}: {
   const [busy,setBusy]=useState(false);
   // AGY has one Google login that the app does not manage: show a hint, no login or logout button.
   if(providerStatus.provider==='agy') return <p className="hint">{desktopText('agyLoginInTerminal')}</p>;
-  // Hermes has no app-managed login yet: no control until the settings page wires it in.
-  if(providerStatus.provider==='hermes') return null;
+  // Hermes 的登入不由 app 管理（profile 由管理員在 app 之外建立，bridge 也拒絕登入操作）：只顯示狀態明細，沒有登入／登出／帳號操作。
+  if(providerStatus.provider==='hermes') return providerStatus.detail? <p className="hint">{providerStatus.detail}</p> : null;
   const provider:'codex'|'claude'=providerStatus.provider;
   const providerName=providerLabel(provider);
   if(providerStatus.status==='not_installed') return null;

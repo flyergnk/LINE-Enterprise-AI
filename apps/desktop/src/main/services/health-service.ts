@@ -292,10 +292,7 @@ export class HealthService {
       this.lineWorker?.status(),
     ]);
     const providerStatuses: ProviderStatus[] = (['codex', 'claude', 'agy', 'hermes'] as const).map((provider) => this.providerStatuses.get(provider)
-      ?? (provider === 'hermes'
-        // Hermes is not wired in yet: it shows as not installed until the Hermes bridge lands.
-        ? { provider, status: 'not_installed', detail: 'Hermes provider 尚未接入。' }
-        : { provider, status: 'unknown', detail: '尚未觀察 CLI 登入狀態；執行結果會反映實際可用性。' }));
+      ?? { provider, status: 'unknown', detail: '尚未觀察 CLI 登入狀態；執行結果會反映實際可用性。' });
     const timestamp = new Date().toISOString();
     return {
       control: { epoch: Number(control.rows[0]?.control_epoch ?? 0), activeAccountId: control.rows[0]?.active_account_id ?? null,

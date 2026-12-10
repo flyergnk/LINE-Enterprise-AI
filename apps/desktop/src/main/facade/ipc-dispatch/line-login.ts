@@ -107,8 +107,9 @@ export async function handleLineLoginRequest(request: LineLoginRequest, deps: Li
       return accepted(request.requestId);
     }
     if (request.provider === 'hermes') {
-      // Hermes has no account source and no login probe yet: it stays not installed until the Hermes bridge lands.
-      health.setProviderAuthStatus('hermes', { status: 'not_installed', detail: 'Hermes provider 尚未接入。' });
+      // Hermes 沒有帳號來源：重新檢查就是 bridge 的 profile 目錄檢查本身（零 spawn、不讀憑證），結果走與其他 provider 相同的狀態映射。
+      const auth = await options.agent.agentRefreshStatus('hermes');
+      applyProviderAuthStatus(health, { provider: 'hermes', ...auth });
       await publishSnapshot()();
       return accepted(request.requestId);
     }

@@ -503,6 +503,24 @@ describe('last visited page', () => {
     expect(await screen.findByRole('heading', { name: '任務' })).toBeTruthy();
   });
 
+  it('shows the Hermes provider panel with its status detail and no app-managed login control', async () => {
+    const api = fakeApi();
+    api.getSnapshot = vi.fn(async () => ({ ...snapshot, providers: [
+      ...snapshot.providers,
+      { provider: 'hermes' as const, status: 'logged_out' as const, detail: 'The dedicated Hermes profile is missing.' },
+    ] }));
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole('button', { name: '設定' }));
+    fireEvent.click(await screen.findByRole('tab', { name: '助理' }));
+    const panel = (await screen.findByRole('heading', { name: 'Hermes' })).closest('section');
+    expect(panel).toBeTruthy();
+    expect(within(panel!).getByText('尚未登入')).toBeTruthy();
+    expect(within(panel!).getByText('The dedicated Hermes profile is missing.')).toBeTruthy();
+    expect(within(panel!).queryByRole('button')).toBeNull();
+    const defaultSelect = screen.getByLabelText('預設 Agent') as HTMLSelectElement;
+    expect(Array.from(defaultSelect.options).map((option) => option.textContent)).toContain('Hermes');
+  });
+
   it('opens a stored retired accounts page as Settings on the 系統 tab', async () => {
     localStorage.setItem('linejs.lastPage', 'accounts');
     render(<App api={fakeApi()} />);

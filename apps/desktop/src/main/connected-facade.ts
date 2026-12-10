@@ -2003,7 +2003,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     // `/new`: the close (Session closed, generation + 1), the reset (old jobs cancelled, resident stopped), then the distill of the OLD generation
     // (the command handler of LineService calls it in this order). A job that completed during the reset is in the old generation and is read.
     distillRetired: async (key, retired) => {
-      for (const provider of ['claude', 'codex', 'agy'] as const) {
+      for (const provider of ['claude', 'codex', 'agy', 'hermes'] as const) {
         const generation = retired[provider];
         if (generation !== undefined) await sessionDistill.distill({ kind: 'chat', chatId: key.chatId, provider, generation });
       }
@@ -2744,7 +2744,8 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
       })();
     },
   };
-  await probeInitialProviderAuth({getAuthStatus: async provider => options.agent.getAuthStatus(provider, await quotaAccount(provider)),
+  // 初始探測含 hermes（bridge 只檢查 profile 目錄，零 spawn）；無帳號來源的 provider 不帶帳號查詢配額（比照 judgeAccount）。
+  await probeInitialProviderAuth({getAuthStatus: async provider => options.agent.getAuthStatus(provider, provider==='codex'||provider==='claude'? await quotaAccount(provider): undefined),
     report: status => health.setProviderAuthStatus(status.provider,{status:status.status,detail:status.detail})});
   // AGY: install state only (the executable resolver). Its login shows in a run, so an installed AGY stays `unknown`.
   await applyAgyInstallStatus(health, options.agent);
