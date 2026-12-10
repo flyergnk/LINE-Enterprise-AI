@@ -287,6 +287,12 @@ export interface AgentServiceResidentOptions {
    * Absent (or a throw) counts as missing: the built-in defaults run; a throw reports a fixed-code diagnostic.
    */
   readHermesToolPolicy?: () => Promise<unknown>;
+  /**
+   * Stage 7a: read one user's whitelist row (user_tool_policies) by MID, for a direct-chat job that carries a
+   * requesting MID. A valid row overrides the global policy; null (no row for that user) keeps the global policy.
+   * Absent (or a throw) counts as missing: the global policy runs; a throw reports a fixed-code diagnostic.
+   */
+  readUserToolPolicy?: (mid: string) => Promise<unknown | null>;
 }
 
 /** One job of a conversation Turn, as the Session side needs it. */
@@ -829,11 +835,29 @@ export class AgentService {
   }
 
   /**
-   * Stage 6a: the Hermes tool whitelist of one job (the app_settings policy `hermes_tool_policy`, read once per job).
-   * A missing or invalid row falls back to the built-in defaults and reports a fixed-code diagnostic; the stored list
-   * content is never logged — the diagnostic detail is a controlled enumeration (see hermes-tool-policy.ts).
+   * The Hermes tool whitelist of one job. Priority (stage 7a): a direct-chat job that carries a requesting MID uses
+   * that user's user_tool_policies row when it is usable; an unusable row falls back to the global policy with a
+   * fixed-code diagnostic. The global policy row (app_settings hermes_tool_policy, stage 6a) is read once per job;
+   * a missing or invalid row falls back to the built-in defaults. The stored list content is never logged — the
+   * diagnostic detail is a controlled enumeration (see hermes-tool-policy.ts).
    */
   private async resolveHermesToolsetsForJob(job: ClaimedAgentJob): Promise<string[]> {
+    // Stage 7a: the user row takes priority over the global policy. A read failure reports the same read code as
+    // the global path, then falls through to the global policy (which reports its own failure when it also fails).
+    if (job.requestingMid && this.residentOptions.readUserToolPolicy) {
+      let userRow: unknown = null;
+      try {
+        userRow = await this.residentOptions.readUserToolPolicy(job.requestingMid);
+      } catch (error) {
+        this.reportFailure('prepare', hermesToolPolicyError(HERMES_TOOL_POLICY_INVALID_CODES.read), job.jobId);
+      }
+      if (userRow !== null && userRow !== undefined) {
+        const userResolution = resolveHermesToolPolicy(userRow);
+        if (!userResolution.invalid) return userResolution.toolsets;
+        this.reportFailure('prepare', hermesToolPolicyError(HERMES_TOOL_POLICY_INVALID_CODES.userInvalid), job.jobId);
+      }
+    }
+    // Stage 6a: the global policy row; missing or invalid falls back to the built-in defaults with a fixed-code diagnostic.
     let raw: unknown;
     try {
       raw = this.residentOptions.readHermesToolPolicy ? await this.residentOptions.readHermesToolPolicy() : null;

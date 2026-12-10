@@ -18,6 +18,7 @@ export * from './provider-quota-repository.js';
 export * from './agent-schedule-repository.js';
 export * from './agent-task-repository.js';
 export * from './settings-repository.js';
+export * from './user-tool-policy-repository.js';
 export * from './agent-extensions-repository.js';
 export * from './admin-repository.js';
 export * from './room-activation-repository.js';

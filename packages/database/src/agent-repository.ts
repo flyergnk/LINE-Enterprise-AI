@@ -74,6 +74,8 @@ interface AgentJobBase {
   freeMode?: boolean;
   /** True when the provider came from a one-off `/agent <provider> <text>` prefix (agent_jobs.provider_pinned). Absent otherwise. */
   providerPinned?: boolean;
+  /** The MID of the user a direct-chat job was made for (agent_jobs.requesting_mid, migration 183). Absent for every other job. */
+  requestingMid?: string;
 }
 export type AgentJob = AgentJobBase & ({ sourceType: 'line' } & ReplyConversationKey | { sourceType: 'ui' } & AgentRoomKey | { sourceType: 'schedule' } & AgentScheduleQueueKey | { sourceType: 'task' } & AgentTaskQueueKey | { sourceType: 'worker' } & AgentWorkerQueueKey);
 
@@ -91,7 +93,7 @@ interface JobRow {
   provider: AgentProvider; prompt: string; workspace_path: string; generation: number;
   status: AgentJob['status']; source_type: AgentJobSourceType; source_message_id: string | null;
   source_request_id: string | null; creation_epoch: string | null; attachments?: AgentStoredAttachment[] | null; task_id?: string | null;
-  turn_id?: string | null; retry_of_job_id?: string | null; free_mode?: boolean; provider_pinned?: boolean;
+  turn_id?: string | null; retry_of_job_id?: string | null; free_mode?: boolean; provider_pinned?: boolean; requesting_mid?: string | null;
 }
 
 interface StatusProjectionRow {
@@ -174,6 +176,7 @@ function toAgentJob(row: JobRow): AgentJob {
     ...(row.turn_id ? { turnId: row.turn_id } : {}), ...(row.retry_of_job_id ? { retryOfJobId: row.retry_of_job_id } : {}),
     ...(row.free_mode === true ? { freeMode: true } : {}),
     ...(row.provider_pinned === true ? { providerPinned: true } : {}),
+    ...(row.requesting_mid ? { requestingMid: row.requesting_mid } : {}),
     ...(row.attachments && row.attachments.length > 0 ? { attachments: row.attachments } : {}) };
 }
 
@@ -213,7 +216,7 @@ export interface UiJobRequest {
 export const FREE_MODE_NO_REPLY = '[[NO_REPLY]]';
 
 const jobColumns = `job_id, account_id, chat_type, chat_id, provider, prompt, workspace_path, generation, status,
-  source_type, source_message_id, source_request_id, creation_epoch, attachments, task_id, turn_id, retry_of_job_id, free_mode, provider_pinned`;
+  source_type, source_message_id, source_request_id, creation_epoch, attachments, task_id, turn_id, retry_of_job_id, free_mode, provider_pinned, requesting_mid`;
 
 /**
  * How long a failed PROVIDER_RATE_LIMITED job counts as waiting for its retry timer (the rate-limit retry of 3 minutes plus a margin). The Turn end
@@ -1030,10 +1033,10 @@ export class AgentRepository {
         source_request_id: string | null; source_sender_id: string | null; creation_epoch: string | null; workspace_path: string; attachments: AgentStoredAttachment[] | null;
         free_mode: boolean; mcp_account_scope: string[] | null; account_source_id: string | null; direct_friend_grant_id: string | null;
         direct_friend_grant_version: string | null; room_agent_grant_id: string | null; room_agent_grant_version: string | null; task_id: string | null;
-        turn_id: string | null; provider_pinned: boolean }>(
+        turn_id: string | null; provider_pinned: boolean; requesting_mid: string | null }>(
         `SELECT job_id, provider, status, source_message_id, source_request_id, source_sender_id, creation_epoch, workspace_path, attachments,
            free_mode, mcp_account_scope, account_source_id, direct_friend_grant_id, direct_friend_grant_version, room_agent_grant_id, room_agent_grant_version, task_id, turn_id,
-           provider_pinned
+           provider_pinned, requesting_mid
          FROM agent_jobs WHERE job_id = $1 FOR UPDATE`, [input.originJobId])).rows[0];
       // The kinds 'attachment' (file follow-up) and 'worker' (worker report) follow the same rules: the end of a chain with an output.
       const chained = input.kind !== undefined;
@@ -1086,13 +1089,14 @@ export class AgentRepository {
       const inserted = await client.query<StatusProjectionRow>(
         `INSERT INTO agent_jobs (job_id, account_id, chat_type, chat_id, provider, source_type, source_message_id, source_request_id, prompt,
            workspace_path, generation, status, creation_epoch, attachments, source_sender_id, direct_friend_grant_id, direct_friend_grant_version,
-           room_agent_grant_id, room_agent_grant_version, free_mode, retry_of_job_id, mcp_account_scope, account_source_id, task_id, turn_id, provider_pinned)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'queued', $12, $13::jsonb, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+           room_agent_grant_id, room_agent_grant_version, free_mode, retry_of_job_id, mcp_account_scope, account_source_id, task_id, turn_id, provider_pinned, requesting_mid)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'queued', $12, $13::jsonb, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
          RETURNING ${statusProjectionColumns}`,
         [newJobId, peek.account_id, peek.chat_type, peek.chat_id, origin.provider, peek.source_type, origin.source_message_id, requestId, input.prompt,
           origin.workspace_path, generation ?? 0, origin.creation_epoch, JSON.stringify(origin.attachments ?? []), origin.source_sender_id,
           origin.direct_friend_grant_id, origin.direct_friend_grant_version, origin.room_agent_grant_id, origin.room_agent_grant_version,
-          origin.free_mode, input.originJobId, origin.mcp_account_scope, origin.account_source_id, origin.task_id, origin.turn_id, origin.provider_pinned]);
+          origin.free_mode, input.originJobId, origin.mcp_account_scope, origin.account_source_id, origin.task_id, origin.turn_id, origin.provider_pinned,
+          origin.requesting_mid]);
       if (input.attachmentWaits) {
         // The wait rows and the new job are one unit: a row that another caller handled meanwhile means no job.
         const ids = [...new Set(input.attachmentWaits.attachmentIds)];

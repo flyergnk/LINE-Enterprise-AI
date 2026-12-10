@@ -18,14 +18,17 @@ const rows: Record<string, { sourceId: string; kind: 'system' | 'managed' }> = {
 type RunCall = { request: AgentRunRequest; options: { timeoutMs?: number; systemPrompt?: string; judge?: boolean } | undefined };
 
 function fixture(input: { provider?: 'hermes' | 'claude'; sourceType?: 'line' | 'schedule'; events?: () => AsyncGenerator<AgentEvent>;
-  decision?: RouteDecision; enabled?: boolean; timeoutMs?: number; readToolPolicy?: () => Promise<unknown> } = {}) {
+  decision?: RouteDecision; enabled?: boolean; timeoutMs?: number; readToolPolicy?: () => Promise<unknown>;
+  jobRequestingMid?: string; readUserToolPolicy?: (mid: string) => Promise<unknown | null> } = {}) {
   const provider = input.provider ?? 'hermes';
   const sourceType = input.sourceType ?? 'line';
   const line = sourceType === 'line';
   let claimed = 0;
   const makeJob = (n: number) => ({ jobId: `job-${n}`, accountId: line ? 'a' : null, chatType: line ? 'direct' as const : null, chatId: line ? 'c' : null,
     provider, prompt: 'hi', workspacePath: 'C:\\trusted', generation: 3, status: 'running' as const, sourceType,
-    sourceMessageId: line ? `m${n}` : null, sourceRequestId: line ? null : 'schedule:1', creationEpoch: 1, revision: '1' });
+    sourceMessageId: line ? `m${n}` : null, sourceRequestId: line ? null : 'schedule:1', creationEpoch: 1, revision: '1',
+    // Stage 7a: a direct-chat job that carries the MID of the user it was made for (agent_jobs.requesting_mid).
+    ...(input.jobRequestingMid ? { requestingMid: input.jobRequestingMid } : {}) });
   const appended: AgentEvent[] = [];
   const completed: string[] = [];
   const failed: string[] = [];
@@ -107,7 +110,8 @@ function fixture(input: { provider?: 'hermes' | 'claude'; sourceType?: 'line' | 
   const service = new AgentService(repository as unknown as AgentRepository, { current: async () => 'C:\\trusted' }, bridge, undefined, undefined,
     1, 30_000, 5_000, 1, undefined, undefined, undefined, launcher, fullToolsEnvironment, (diagnostic) => { diagnostics.push(diagnostic); }, undefined, undefined,
     { accountSources, failover, ...(input.timeoutMs !== undefined ? { residentTurnTimeoutMs: input.timeoutMs } : {}),
-      ...(input.readToolPolicy !== undefined ? { readHermesToolPolicy: input.readToolPolicy } : {}) });
+      ...(input.readToolPolicy !== undefined ? { readHermesToolPolicy: input.readToolPolicy } : {}),
+      ...(input.readUserToolPolicy !== undefined ? { readUserToolPolicy: input.readUserToolPolicy } : {}) });
   const kickKey = line ? key : { accountId: null, chatType: 'schedule', chatId: null } as unknown as WritableConversationKey;
   return { service, runs, residentCalls, appended, completed, failed, applyCalls, binds, routed, recorded, exhausted, notices, defaultCalls, storeCalls, diagnostics, kickKey };
 }
@@ -270,5 +274,81 @@ describe('AgentService Hermes dispatch (stage 3 package 2)', () => {
     expect(f.completed).toEqual(['job-1']);
     expect(f.diagnostics).toHaveLength(1);
     expect(f.diagnostics[0]!.detail).toBe('code:HERMES_TOOL_POLICY_READ_FAILED');
+  });
+});
+
+// Stage 7a: the per-user Hermes tool policy (user_tool_policies). A direct-chat job that carries a requesting MID
+// uses that user's row when it is usable; a missing row keeps the global policy; a bad row falls back to the global
+// policy with a fixed-code diagnostic. A job without a requesting MID never reads the user table at all.
+
+describe('AgentService Hermes per-user tool policy (stage 7a)', () => {
+  it('sends the user whitelist when the job carries a requesting MID with a valid user row', async () => {
+    const mids: string[] = [];
+    const f = fixture({ jobRequestingMid: 'U-user', readUserToolPolicy: async (mid) => { mids.push(mid); return { mid, toolsets: ['terminal', 'todo'] }; },
+      readToolPolicy: async () => ({ toolsets: ['code_execution', 'clarify'] }) });
+    await run(f);
+    expect(mids).toEqual(['U-user']);
+    // The user row overrides the global policy; the global row is not consulted for the list.
+    expect(f.runs[0]!.request.hermesToolsets).toEqual(['terminal', 'todo']);
+    expect(f.diagnostics).toEqual([]);
+    expect(f.completed).toEqual(['job-1']);
+  });
+
+  it('falls back to the global policy when the user has no row', async () => {
+    const f = fixture({ jobRequestingMid: 'U-unknown', readUserToolPolicy: async () => null,
+      readToolPolicy: async () => ({ toolsets: ['terminal', 'file'] }) });
+    await run(f);
+    expect(f.runs[0]!.request.hermesToolsets).toEqual(['terminal', 'file']);
+    expect(f.diagnostics).toEqual([]);
+  });
+
+  it('falls back to the global policy and reports the reason when the user row is unusable', async () => {
+    const invalid: Array<[string, unknown]> = [
+      ['an empty list', { toolsets: [] }],
+      ['an invalid toolset name', { toolsets: ['Terminal'] }],
+      ['a toolsets field that is not an array', { toolsets: 'terminal' }],
+      ['more names than the limit', { toolsets: Array.from({ length: 25 }, (_unused, index) => `tool_${index}`) }],
+      ['a row without the toolsets field', { nope: true }],
+      ['a row that is not an object', ['terminal']],
+    ];
+    for (const [label, row] of invalid) {
+      const f = fixture({ jobRequestingMid: 'U-bad', readUserToolPolicy: async () => row,
+        readToolPolicy: async () => ({ toolsets: ['terminal', 'file'] }) });
+      await run(f);
+      expect(f.runs[0]!.request.hermesToolsets, label).toEqual(['terminal', 'file']);
+      // The diagnostic carries the reason code only; the stored user list content is never logged.
+      expect(f.diagnostics, label).toHaveLength(1);
+      expect(f.diagnostics[0]!.detail, label).toBe('code:HERMES_USER_TOOL_POLICY_INVALID');
+      expect(f.diagnostics[0]!.stage, label).toBe('prepare');
+      expect(f.completed, label).toEqual(['job-1']);
+    }
+  });
+
+  it('falls back to the built-in defaults when the user row is unusable and the global policy is missing', async () => {
+    const f = fixture({ jobRequestingMid: 'U-bad', readUserToolPolicy: async () => ({ toolsets: [] }), readToolPolicy: async () => null });
+    await run(f);
+    expect(f.runs[0]!.request.hermesToolsets).toEqual(['code_execution', 'todo', 'clarify']);
+    expect(f.diagnostics).toHaveLength(1);
+    expect(f.diagnostics[0]!.detail).toBe('code:HERMES_USER_TOOL_POLICY_INVALID');
+  });
+
+  it('reports a user row read failure and keeps the job on the global policy', async () => {
+    const f = fixture({ jobRequestingMid: 'U-read-fail', readUserToolPolicy: async () => { throw new Error('the user row could not be read'); },
+      readToolPolicy: async () => ({ toolsets: ['terminal'] }) });
+    await run(f);
+    expect(f.runs[0]!.request.hermesToolsets).toEqual(['terminal']);
+    expect(f.diagnostics).toHaveLength(1);
+    expect(f.diagnostics[0]!.detail).toBe('code:HERMES_TOOL_POLICY_READ_FAILED');
+    expect(f.completed).toEqual(['job-1']);
+  });
+
+  it('never reads the user table for a job without a requesting MID', async () => {
+    const mids: string[] = [];
+    const f = fixture({ readUserToolPolicy: async (mid) => { mids.push(mid); return { toolsets: ['terminal'] }; },
+      readToolPolicy: async () => ({ toolsets: ['file'] }) });
+    await run(f);
+    expect(mids).toEqual([]);
+    expect(f.runs[0]!.request.hermesToolsets).toEqual(['file']);
+    expect(f.diagnostics).toEqual([]);
   });
 });

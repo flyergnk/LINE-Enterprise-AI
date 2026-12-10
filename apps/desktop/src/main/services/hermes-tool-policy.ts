@@ -31,6 +31,8 @@ export const HERMES_TOOL_POLICY_INVALID_CODES = {
   limit: 'HERMES_TOOL_POLICY_INVALID_LIMIT',
   name: 'HERMES_TOOL_POLICY_INVALID_NAME',
   read: 'HERMES_TOOL_POLICY_READ_FAILED',
+  /** Stage 7a: the toolsets column of one user_tool_policies row is unusable; that user's job falls back to the global policy. */
+  userInvalid: 'HERMES_USER_TOOL_POLICY_INVALID',
 } as const;
 
 export type HermesToolPolicyInvalidReason = 'shape' | 'empty' | 'limit' | 'name';

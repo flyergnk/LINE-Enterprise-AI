@@ -60,6 +60,7 @@ describe('resolveHermesToolPolicy', () => {
   it('gives every reason a distinct fixed diagnostic code that names the policy', () => {
     const codes = Object.values(HERMES_TOOL_POLICY_INVALID_CODES);
     expect(new Set(codes).size).toBe(codes.length);
-    for (const code of codes) expect(code).toMatch(/^HERMES_TOOL_POLICY_(INVALID|READ)/);
+    // Stage 7a adds the per-user fallback code (HERMES_USER_TOOL_POLICY_INVALID); it names the user scope of the policy.
+    for (const code of codes) expect(code).toMatch(/^HERMES_(USER_)?TOOL_POLICY_(INVALID|READ)/);
   });
 });

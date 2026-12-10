@@ -14,6 +14,7 @@ import { bridgeLiveMessage, liveChatEventMids, messageEditMarkerFromRaw, postNot
 import { loadChatEventNames } from './content-bridge/chat-event-names.js';
 import { nativeReactions, type MessageReaction } from './native-reactions.js';
 import { lockAgentSession } from './agent-sessions.js';
+import { upsertUserToolProfile } from './user-tool-policy-repository.js';
 import { expandAgentLineage, mergeLineageConversations, resolveAgentLineage } from './agent-lineage.js';
 import { formatContactCardBlock, parseStoredContact, promptWithContactCards } from './agent-contact-cards.js';
 import { stageSystemLoginObservation, upsertCommunityMemberNames, lockMonitorAgentReceipt, lockMonitorRouteReceipt, projectMonitorAgentReceipt, type ExternalMonitorAgentReceipt, type ExternalObservation } from './external-monitor-repository.js';
@@ -479,14 +480,25 @@ async function findOrInsertLineJob(client: PoolClient, input: {
   const sessionGeneration = await lockAgentSession(client, { accountId: input.accountId, chatType: input.chatType, chatId: input.chatId, provider: input.provider });
   if (sessionGeneration === null) return null;
   const jobId = randomUUID();
+  // Stage 7a: a direct-chat job records the requesting user and registers that user (default toolsets ["todo"]).
+  // Non-direct chats get no requesting_mid and no registration. The display name comes from the contact directory
+  // (the nickname the account owner set first, then the LINE profile name); null when the contact is unknown.
+  let requestingMid: string | null = null;
+  if (input.chatType === 'direct') {
+    requestingMid = input.senderId;
+    const contact = (await client.query<{ name: string | null }>(
+      'SELECT COALESCE(NULLIF(nickname, \'\'), NULLIF(display_name, \'\')) AS name FROM line_contacts WHERE account_id = $1 AND mid = $2',
+      [input.accountId, input.senderId])).rows[0];
+    await upsertUserToolProfile(client, input.senderId, contact?.name ?? null);
+  }
   const inserted = await client.query<LineJobRow>(
     `INSERT INTO agent_jobs(job_id,account_id,chat_type,chat_id,provider,source_type,source_message_id,source_sender_id,prompt,workspace_path,
-       generation,creation_epoch,status,completed_at,direct_friend_grant_id,direct_friend_grant_version,turn_id,provider_pinned)
-     VALUES($1,$2,$3,$4,$5,'line',$6,$7,$8,$9,$10,$11,$12,CASE WHEN $12='failed' THEN now() ELSE NULL END,$13,$14,$15,$16)
+       generation,creation_epoch,status,completed_at,direct_friend_grant_id,direct_friend_grant_version,turn_id,provider_pinned,requesting_mid)
+     VALUES($1,$2,$3,$4,$5,'line',$6,$7,$8,$9,$10,$11,$12,CASE WHEN $12='failed' THEN now() ELSE NULL END,$13,$14,$15,$16,$17)
      ON CONFLICT(account_id,source_message_id) WHERE source_type='line' AND retry_of_job_id IS NULL DO NOTHING
      RETURNING job_id,status,free_mode,((extract(epoch FROM updated_at)*1000000)::numeric(20,0))::text revision`,
     [jobId,input.accountId,input.chatType,input.chatId,input.provider,input.messageId,input.senderId,prompt,input.workspacePath,sessionGeneration,
-      input.controlEpoch,input.failure?'failed':'queued',input.authorization?.directGrantId??null,input.authorization?.directGrantVersion??null,input.turnId,input.providerPinned===true]);
+      input.controlEpoch,input.failure?'failed':'queued',input.authorization?.directGrantId??null,input.authorization?.directGrantVersion??null,input.turnId,input.providerPinned===true,requestingMid]);
   job = inserted.rows[0] ?? (await selectLineJob(client, input.accountId, input.messageId)).rows[0];
   if (!job) throw new Error('Agent job insert did not produce or find a job');
   if (input.failure && inserted.rowCount) await client.query('INSERT INTO agent_events(job_id,event) VALUES($1,$2::jsonb)',

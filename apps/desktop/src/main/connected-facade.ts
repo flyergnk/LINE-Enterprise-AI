@@ -33,7 +33,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_AGENT_RESIDENT_LIMITS, AGENT_SCHEDULE_QUEUE_KEY, DEFAULT_AGENT_STATUS_ICONS, DEFAULT_DOWNLOAD_BRIDGE_INTERVALS, isWritableChatType } from '@line-agent/contracts';
 import {
-  AccountRepository, AdminRepository, CommunityMemberGrantRepository, AgentExtensionsRepository, AgentPermissionRepository, AGENT_RUNTIME_DEFAULTS, AgentRepository, AgentWorkerRepository, AgentScheduleRepository, resolveAccountRef, resolveSendTarget, resolveJobPolicy, isGroupAdmin, resolveUserPermissions, deriveToolPolicy, FREE_MODE_MEMBER_ID, AlbumNotificationTaskRepository, ChatAlbumCatalogRepository, type AlbumNotificationTaskChat, type AlbumNotificationTaskErrorCode, walkAlbumTaskMessagePages, AutoResponderRepository, ExternalMonitorRepository, FriendWhitelistRepository, McpTokenRepository, MessageRepository, AttachmentStorageRepository, ProjectFolderRepository, RoomFreeModeRepository, ExternalSessionRepository, SettingsRepository, ProviderQuotaRepository, AccountSourceRepository, PendingTurnRepository, effectiveDefaultId, normalizedFallbackOrder, migrate,
+  AccountRepository, AdminRepository, CommunityMemberGrantRepository, AgentExtensionsRepository, AgentPermissionRepository, AGENT_RUNTIME_DEFAULTS, AgentRepository, AgentWorkerRepository, AgentScheduleRepository, resolveAccountRef, resolveSendTarget, resolveJobPolicy, isGroupAdmin, resolveUserPermissions, deriveToolPolicy, FREE_MODE_MEMBER_ID, AlbumNotificationTaskRepository, ChatAlbumCatalogRepository, type AlbumNotificationTaskChat, type AlbumNotificationTaskErrorCode, walkAlbumTaskMessagePages, AutoResponderRepository, ExternalMonitorRepository, FriendWhitelistRepository, McpTokenRepository, MessageRepository, AttachmentStorageRepository, ProjectFolderRepository, RoomFreeModeRepository, ExternalSessionRepository, SettingsRepository, UserToolPolicyRepository, ProviderQuotaRepository, AccountSourceRepository, PendingTurnRepository, effectiveDefaultId, normalizedFallbackOrder, migrate,
 } from '@line-agent/database';
 import type { Attachment, FailoverScope } from '@line-agent/database';
 import type { DesktopServiceFacade } from './service-facade.js';
@@ -733,6 +733,8 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
   const judgeAccount = async (provider: AgentProvider): Promise<{ id: string; kind: 'system' | 'managed' } | undefined> =>
     provider === 'agy' || provider === 'hermes' ? undefined : quotaAccount(provider);
   const settings = new SettingsRepository(options.pool);
+  // Stage 7a: the per-user Hermes tool whitelist registry (user_tool_policies), read per Hermes job at dispatch.
+  const userToolPolicies = new UserToolPolicyRepository(options.pool);
   const jevUsage = new JevUsageTracker(settings);
   const jevSettings = options.secretStore ? new JevSettings(settings, options.secretStore, jevUsage) : undefined;
   const taskRepository = new AgentTaskRepository(options.pool);
@@ -1528,6 +1530,9 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
       // Stage 6a: the Hermes tool whitelist policy row (app_settings hermes_tool_policy), read once per Hermes job.
       // A missing or invalid row falls back to the built-in defaults inside the service (hermes-tool-policy.ts).
       readHermesToolPolicy: () => readHermesToolPolicy(settings),
+      // Stage 7a: the per-user Hermes tool whitelist (user_tool_policies), read per Hermes job that carries a requesting MID.
+      // A valid user row overrides the global policy; a missing row keeps it; a bad row falls back to it with a diagnostic.
+      readUserToolPolicy: (mid) => userToolPolicies.getUserToolPolicy(mid),
       segmentItems: new ConversationReplyItemsRepository(options.pool),
       itemSourceText: async (accountId, messageId) => (await messages.loadTurnMessageContents(accountId, [messageId]))[0]?.text ?? null,
       // The Turn review: writes the Dialogue State after a completed direct-chat Turn and finds the points that the reply did not answer.
