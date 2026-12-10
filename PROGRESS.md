@@ -85,6 +85,15 @@
 - 新 migration 180_community_thread／181_agent_job_provider_pinned／182_external_observation_native_chat_index：逐一審為非破壞性（僅 ADD COLUMN DEFAULT false、chat_type CHECK 放寬加 'thread'、CREATE INDEX IF NOT EXISTS）；180 與 our 180_hermes_provider 以檔名為主鍵不衝突。重啟 app 即套用。
 - 驗證：typecheck 0；agent-bridge 457（451＋上游 6 新 AGY 測試）；trigger-router 71；line-service／agent-service-hermes／provider-failover 綠；④ UI 109；App／Schedules／Agents／health 314＋1 負載性失敗單檔重跑通過（既有分類規則）。
 
+## 2026-12-10 階段⑥a：Hermes 工具白名單政策層＋引數層（commit 08ca5c2）
+
+- contracts：HERMES_TOOLSET_NAME_PATTERN／HERMES_TOOLSET_LIMIT(24)；AgentRunRequestSchema 加 hermesToolsets（僅 hermes 用）。
+- bridge hermes.ts：toolsets 選項→ ['-t', names.join(',')]；名稱不合格或超限整批拋錯；空清單永不送出（-t '' falsy 落回 CLI 預設）；未給選項＝行為與既有一致。
+- app 側 hermes-tool-policy.ts（新）：HERMES_DEFAULT_TOOLSETS=['code_execution','todo','clarify']；resolveHermesToolPolicy 純函式（形態／空／超限／壞名四類降級碼＋READ_FAILED）；降級只記固定原因碼不記儲存內容（SafeDiagnostic 受控列舉，settings 列可含任意手打字串；內容審視留給⑥b UI）。
+- 接線：agent-service 建 AgentRunRequest 讀政策；connected-facade 注入 readHermesToolPolicy（比照 segmentMode）。settings-repository 紅清單加 'hermes_tool_policy'。
+- ⑥b 預先發現：setAppSetting 值型別不含物件，寫入需比照 setOfficialBuildTrust 直接 pool.query $2::jsonb。
+- 主代理獨立驗證：掃描零命中；typecheck 0；agent-bridge 467（+10）；agent-service-hermes 12＋hermes-tool-policy 8 全綠；settings-repository 3 通過 20 環境性跳過無退步。
+
 ## 已知缺口（後續包，本輪未做）
 
 - **judge()（包3 已修，commit 1c439ac）**：對 hermes 的 judge 呼叫在 `judge()` 早退 `HERMES_JUDGE_UNSUPPORTED`（在任何 spawn／resolve 之前）。實證依據：Hermes CLI v0.23.6 無真正零工具模式（`-t ''` 落回預設 toolsets、無空／none toolset、`--safe-mode` 保留內建工具），而 judge 契約核心是「零工具」；呼叫端（附件分類、todo judge、turn-review）對 reject 一律安全收斂（不回覆／todo 留 open）。hermes 聊天室的判斷呼叫目前為安全拒絕；若未來 Hermes 提供真正零工具模式，再審實行 hermesJudgeArguments。
