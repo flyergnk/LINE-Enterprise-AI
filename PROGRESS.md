@@ -54,7 +54,7 @@
 
 ## 已知缺口（後續包，本輪未做）
 
-- **judge() 誤用**：`packages/agent-bridge/src/index.ts:389` 附近——provider='hermes' 的 judge 呼叫落入 `claudeJudgeArguments`＋`ClaudeEvents`（引數與解析器全錯），Hermes 目前不可用作 judge。→ 包3。
+- **judge()（包3 已修，commit 1c439ac）**：對 hermes 的 judge 呼叫在 `judge()` 早退 `HERMES_JUDGE_UNSUPPORTED`（在任何 spawn／resolve 之前）。實證依據：Hermes CLI v0.23.6 無真正零工具模式（`-t ''` 落回預設 toolsets、無空／none toolset、`--safe-mode` 保留內建工具），而 judge 契約核心是「零工具」；呼叫端（附件分類、todo judge、turn-review）對 reject 一律安全收斂（不回覆／todo 留 open）。hermes 聊天室的判斷呼叫目前為安全拒絕；若未來 Hermes 提供真正零工具模式，再審實行 hermesJudgeArguments。
 - `queryQuota('hermes')` 安全失敗（測試鎖定不會誤用 Codex 來源），真實配額查詢後排。
 - `provider-auth.ts` 初始探測不含 hermes；`/status` 的 hermes 狀態行、設定頁 provider 單選＝階段④。
 - hermes LINE job 進 one-shot MCP 啟動塊（比照 codex，本輪未改，行為一致）。
