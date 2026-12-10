@@ -69,6 +69,14 @@
 - 新檔 `EnvironmentCheck.test.tsx`（ok／missing 兩案例）＋environment-check／Dashboard／Settings 測試補 hermes 案例。
 - 主代理獨立驗證：typecheck 0；agent-bridge 451 維持；動到的 4 測試檔 105 通過 0 失敗；新檔與 diff 新增行碼點級掃描零命中。
 
+## 2026-12-10 階段④c：Hermes 面板狀態明細在地化（commit 051e562）
+
+- 新檔 `renderer/hermesStatusCopy.ts`：`hermesStatusCopyKey(status, detail)`——logged_in 或 detail 為 null 回 null（徽章已表達）；logged_out＋bridge 固定字串 'The dedicated Hermes profile is missing.' → hermesProfileMissing；其餘任何非 null detail（home 未設／非目錄／探測例外／未知字串）一律退回 hermesCheckFailed，永不外洩英文原文。
+- `AgentProviderAuthControl.tsx` hermes 分支改經映射＋desktopText 顯示；copy key 四語言齊備（zh-TW：「尚未建立專用 Hermes profile（line-enterprise-ai）。請由管理者在應用外建立後重新檢查。」／「Hermes 狀態檢查失敗，請聯絡管理者。」；ja／ko 於 part2 檔，coverage 測試鎖定每英文 key 恰覆蓋一次）。
+- 連動查證（子代理 grep）：全 renderer 僅此一处顯示 providerStatus.detail；Schedules／逐室只有選單無明細。回報未改：LINE /status 屬 service 層（bridge 英文 detail 仍是源頭）；LineLogin.tsx 的 detail 是 LINE QR 登入（另一系統）。
+- 掃描注記：BAD 碼點 0x72B6「状」在 ja 文案檔為 legitimately 日文「状態」——ja/ko 文案檔掃描需排除共用 CJK 字（zh-TW 檔照舊零簡體，本次 zh-TW 行逐字驗證為「狀態」U+72C0）。
+- 主代理獨立驗證：typecheck 0；agent-bridge 451 維持；App.test＋Agents.test 246 通過 3 既有跳過 0 失敗；ja 命中確認為共用字誤報。
+
 ## 已知缺口（後續包，本輪未做）
 
 - **judge()（包3 已修，commit 1c439ac）**：對 hermes 的 judge 呼叫在 `judge()` 早退 `HERMES_JUDGE_UNSUPPORTED`（在任何 spawn／resolve 之前）。實證依據：Hermes CLI v0.23.6 無真正零工具模式（`-t ''` 落回預設 toolsets、無空／none toolset、`--safe-mode` 保留內建工具），而 judge 契約核心是「零工具」；呼叫端（附件分類、todo judge、turn-review）對 reject 一律安全收斂（不回覆／todo 留 open）。hermes 聊天室的判斷呼叫目前為安全拒絕；若未來 Hermes 提供真正零工具模式，再審實行 hermesJudgeArguments。
