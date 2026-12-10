@@ -6,6 +6,7 @@ import { cleanup, temporaryDirectory } from './test-support.js';
 import { AuthController } from './auth.js';
 import { NodeProcessRunner } from './process-runner.js';
 import type { ProcessSpec } from './process-runner.js';
+import {HERMES_PROFILE} from './hermes.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/auth-cli.cjs', import.meta.url));
 const runner = new NodeProcessRunner();
@@ -124,6 +125,63 @@ describe('Codex login state from auth.json',() => {
       expect(ok.specifications[0]?.args.slice(2)).toEqual(['login']);
       expect(ok.specifications[0]?.accountEnv).toEqual({CODEX_HOME:ok.home});
     } finally { await cleanup(ok.home); }
+  });
+});
+
+describe('Hermes profile status', () => {
+  /** Hermes 狀態檢查不得啟動任何程序：runner 會記錄規格後立即拋出錯誤，任何啟動都會讓測試失敗。 */
+  const setup = async (profileExists: boolean) => {
+    const localAppData = await temporaryDirectory();
+    if (profileExists) await mkdir(join(localAppData, 'hermes', 'profiles', HERMES_PROFILE), {recursive:true});
+    const specifications: ProcessSpec[] = [];
+    const auth = new AuthController({
+      runner:{start(spec){specifications.push(spec);throw new Error('unexpected launch');}},
+      environment:{LOCALAPPDATA:localAppData, PATH:''},
+      resolver:{resolve:async()=>({file:process.execPath,prefixArgs:[],version:'0.23.6',kind:'native' as const})},
+    });
+    return {auth, specifications, localAppData};
+  };
+  it('reports authenticated when the dedicated profile directory exists, without starting a process', async () => {
+    const {auth, specifications, localAppData} = await setup(true);
+    try {
+      expect(await auth.getAuthStatus('hermes')).toMatchObject({provider:'hermes',installed:true,status:'authenticated'});
+      expect(specifications).toHaveLength(0);
+    } finally { await cleanup(localAppData); }
+  });
+  it('reports a missing profile as logged out instead of assuming it is ready', async () => {
+    const {auth, specifications, localAppData} = await setup(false);
+    try {
+      expect(await auth.getAuthStatus('hermes')).toMatchObject({installed:true,status:'logged_out',detail:'The dedicated Hermes profile is missing.'});
+      expect(specifications).toHaveLength(0);
+    } finally { await cleanup(localAppData); }
+  });
+  it('reports not_installed when the executable is missing, without checking the profile', async () => {
+    const localAppData = await temporaryDirectory();
+    try {
+      const specifications: ProcessSpec[] = [];
+      const auth = new AuthController({
+        runner:{start(spec){specifications.push(spec);throw new Error('unexpected launch');}},
+        environment:{LOCALAPPDATA:localAppData, PATH:''},
+        resolver:{resolve:async()=>null},
+      });
+      expect(await auth.getAuthStatus('hermes')).toMatchObject({installed:false,status:'not_installed'});
+      expect(specifications).toHaveLength(0);
+    } finally { await cleanup(localAppData); }
+  });
+  it('refuses a managed Hermes account instead of inspecting it', async () => {
+    const {auth, specifications, localAppData} = await setup(true);
+    try {
+      expect(await auth.getAuthStatus('hermes',{id:'acct-aaaaaaaaaa',kind:'managed'})).toMatchObject({status:'error',sourceId:'acct-aaaaaaaaaa'});
+      expect(specifications).toHaveLength(0);
+    } finally { await cleanup(localAppData); }
+  });
+  it('refuses sign-in and sign-out because the app does not manage Hermes login', async () => {
+    const {auth, specifications, localAppData} = await setup(true);
+    try {
+      expect(await auth.openLogin('hermes')).toMatchObject({ok:false});
+      expect(await auth.logout('hermes')).toMatchObject({ok:false});
+      expect(specifications).toHaveLength(0);
+    } finally { await cleanup(localAppData); }
   });
 });
 

@@ -159,6 +159,41 @@ describe('Hermes bridge launch',()=>{
     expect(events.at(-1)).toMatchObject({type:'failed',code:'INVALID_REQUEST'});
     await instance.shutdown();
   });
+  it('assigns no account home variable to a Hermes run',async()=>{
+    // Hermes 以 `-p` profile 引數隔離：即使父環境有 USERPROFILE，也不得被指派 CODEX_HOME 或 CLAUDE_CONFIG_DIR。
+    let specification:ProcessSpec|undefined;
+    const instance=new AgentCliBridge({enabled:true,workspaceRoots:[root],
+      environment:{USERPROFILE:root,PATH:''},
+      resolver:{resolve:async()=>({file:process.execPath,prefixArgs:[],version:'0.23.6',kind:'native'})},
+      runner:{start(spec){specification=spec;return fakeChild([],0);}}});
+    const events=await collect(instance.run(hermesRequest(root)));
+    expect(specification?.accountEnv).toBeUndefined();
+    expect(specification?.env?.CODEX_HOME).toBeUndefined();
+    expect(specification?.env?.CLAUDE_CONFIG_DIR).toBeUndefined();
+    expect(events.at(-1)).toMatchObject({type:'failed'});
+    await instance.shutdown();
+  });
+  it('refuses a managed Hermes account instead of mapping it to another provider',async()=>{
+    const instance=new AgentCliBridge({enabled:true,workspaceRoots:[root],
+      resolver:{resolve:async()=>({file:process.execPath,prefixArgs:[],version:'0.23.6',kind:'native'})},
+      runner:{start(){throw new Error('unexpected launch');}}});
+    const events=await collect(instance.run(hermesRequest(root,{account:{id:'acct-aaaaaaaaaa',kind:'managed'}})));
+    expect(events.at(-1)).toMatchObject({type:'failed',code:'HERMES_ACCOUNT_UNSUPPORTED'});
+    await instance.shutdown();
+  });
+  it('keeps the Hermes quota query away from the Codex app-server',async()=>{
+    // 即便父環境指向一份「已登入」的 Codex，Hermes 的配額查詢也不得拿到 CODEX_HOME，更不得啟動 Codex。
+    const codexHome=await temporaryDirectory();
+    try {
+      await writeFile(join(codexHome,'auth.json'),JSON.stringify({OPENAI_API_KEY:'fake-key'}));
+      const bridge=new AgentCliBridge({enabled:true,workspaceRoots:[root],
+        environment:{CODEX_HOME:codexHome},
+        resolver:{resolve:async(provider)=>provider==='codex'?{file:process.execPath,prefixArgs:[],version:'0.144.5',kind:'native' as const}:null},
+        runner:{start(){throw new Error('unexpected launch');}}});
+      await expect(bridge.queryQuota('hermes')).rejects.toThrow('Codex CLI is not signed in');
+      await bridge.shutdown();
+    } finally {await cleanup(codexHome);}
+  });
 });
 
 describe('HermesEvents parsing',()=>{

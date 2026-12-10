@@ -4,6 +4,7 @@ import type { AgentProvider } from '@line-agent/contracts';
 import type { ExecutableResolver, ResolvedExecutable } from './executable-resolver.js';
 import {accountCredentialFile,createAccountDirectory} from './account-directory.js';
 import {accountEnvironment,buildChildEnvironment,type AccountEnv,type AccountRef} from './child-environment.js';
+import {HERMES_PROFILE} from './hermes.js';
 import { captureProcess, type ProcessRunner } from './process-runner.js';
 
 export interface AuthStatus {
@@ -31,6 +32,8 @@ export class AuthController {
   private async authAction(provider: AgentProvider, login: boolean, account?: AccountRef): Promise<{ok: boolean; detail?: string}> {
     // AGY uses the Google login of Windows. The app neither signs in nor signs out for it.
     if (provider === 'agy') return {ok:false, detail:'AGY sign-in is not managed by this app.'};
+    // Hermes 的登入同樣不由 app 管理：專用 profile 由管理員在 app 之外建立，沒有對應的登入／登出指令可執行，因此直接拒絕。
+    if (provider === 'hermes') return {ok:false, detail:'Hermes sign-in is not managed by this app.'};
     try {
       const executable = await this.options.resolver.resolve(provider);
       if (!executable) return {ok:false, detail:'Install the official CLI first.'};
@@ -69,6 +72,9 @@ export class AuthController {
     const base={provider,installed:true,isolatedOverrideNames};
     // AGY: no process starts here. The login state shows only in an ACP run (ACP_AUTH_REQUIRED); the health check is part of G2.
     if(provider==='agy') return {...base,status:'error',detail:'AGY login status is not checked before an ACP run.'};
+    // Hermes：不啟動任何程序（v0.23.6 連 `--version` 都要約 2.7 秒，對狀態檢查而言太慢）。
+    // 就緒訊號＝%LOCALAPPDATA%\hermes\profiles 下的專用 profile 目錄是否存在；缺失時回報缺失，絕不回退假設已就緒。
+    if(provider==='hermes') return {...base,...await hermesProfileStatus(env.LOCALAPPDATA)};
     // Codex: the login file is the source (as in CliTalkAgent), so no process starts.
     if(provider==='codex') return {...base,...await codexAuthFileStatus(accountEnv.CODEX_HOME as string)};
     // Managed Claude without its login file is logged out, and no process starts (CliTalkAgent check_source).
@@ -109,4 +115,17 @@ async function codexAuthFileStatus(codexHome:string):Promise<Pick<AuthStatus,'st
     const root=record(JSON.parse(text));
     return {status:filled(record(root.tokens).refresh_token) || filled(root.OPENAI_API_KEY)?'authenticated':'logged_out'};
   } catch {return {status:'error',detail:'The Codex login file is not valid JSON.'};}
+}
+
+/**
+ * Hermes 的就緒訊號：專用 profile 目錄是否存在（`<LOCALAPPDATA>\hermes\profiles\<profile>`），與 CLI 自身解析
+ * profile 的位置相同。profile 缺失時回報 `logged_out` 並附說明，讓上層能安全結束；絕不假設已就緒。
+ */
+async function hermesProfileStatus(localAppData:string|undefined):Promise<Pick<AuthStatus,'status'|'detail'>> {
+  if(localAppData===undefined || localAppData==='') return {status:'error',detail:'The Hermes home folder is not set.'};
+  const profile=join(localAppData,'hermes','profiles',HERMES_PROFILE);
+  try {
+    const facts=await stat(profile);
+    return facts.isDirectory()?{status:'authenticated'}:{status:'error',detail:'The Hermes profile path is not a directory.'};
+  } catch {return {status:'logged_out',detail:'The dedicated Hermes profile is missing.'};}
 }

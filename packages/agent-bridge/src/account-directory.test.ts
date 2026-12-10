@@ -71,4 +71,10 @@ describe('accountEnvironment',()=>{
     expect(()=>accountEnvironment('claude',account,undefined,{})).toThrow();
     expect(()=>accountEnvironment('claude',{id:'..',kind:'managed'},root,{})).toThrow();
   });
+  it('gives no home variable for the Hermes sources and refuses a managed one',()=>{
+    // Hermes 以 `-p` profile 引數隔離：即使父環境有 CODEX_HOME，也不得指派給 Hermes 子程序。
+    expect(accountEnvironment('hermes',undefined,undefined,{CODEX_HOME:'parent-codex',USERPROFILE:'fake-home'})).toEqual({});
+    expect(accountEnvironment('hermes',{id:'hermes',kind:'system'},root,{CODEX_HOME:'parent-codex'})).toEqual({});
+    expect(()=>accountEnvironment('hermes',{id:'acct-0123456789',kind:'managed'},root,{})).toThrow('Hermes has no managed account source');
+  });
 });

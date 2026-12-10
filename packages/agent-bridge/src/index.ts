@@ -551,6 +551,8 @@ export class AgentCliBridge {
     if(request.provider==='codex' && request.model!==undefined && !isValidCodexModel(request.model)) return {ok:false,event:{type:'failed',code:'INVALID_MODEL',message:'The Codex model ID is not valid.',retryable:false}};
     // AGY has one Windows Google login and no account sources. A managed source is refused, never mapped to another provider.
     if(request.provider==='agy' && request.account?.kind==='managed') return {ok:false,event:failed('AGY_ACCOUNT_UNSUPPORTED','AGY has no account sources.')};
+    // Hermes 同樣沒有帳號來源：專用 profile 由管理員在 app 之外建立，managed 帳號一律拒絕，絕不映射到其他 provider。
+    if(request.provider==='hermes' && request.account?.kind==='managed') return {ok:false,event:failed('HERMES_ACCOUNT_UNSUPPORTED','Hermes has no account sources.')};
     if(this.jobs.has(request.jobId)) return {ok:false,event:failed('DUPLICATE_JOB','This job is already active.')};
     let finish!:()=>void;
     const done=new Promise<void>(resolve=>{finish=resolve;});

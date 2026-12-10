@@ -67,6 +67,12 @@ export function accountEnvironment(provider:AgentProvider,account:AccountRef|und
     if(account!==undefined && account.kind==='managed') throw new Error('AGY has no managed account source');
     return {};
   }
+  // Hermes 以 `-p` profile 引數隔離狀態，而非家目錄環境變數：不賦予任何家目錄變數
+  // （LOCALAPPDATA 已透過白名單送達子程序），managed 帳號沒有 app 管理的登入，比照 AGY 拒絕。
+  if(provider==='hermes') {
+    if(account!==undefined && account.kind==='managed') throw new Error('Hermes has no managed account source');
+    return {};
+  }
   if(account===undefined || account.kind==='system') {
     if(provider==='claude') return {};
     const read=(name:string)=>Object.entries(parentEnv).find(([key])=>key.toUpperCase()===name)?.[1];
