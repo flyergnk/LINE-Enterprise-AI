@@ -515,10 +515,27 @@ describe('last visited page', () => {
     const panel = (await screen.findByRole('heading', { name: 'Hermes' })).closest('section');
     expect(panel).toBeTruthy();
     expect(within(panel!).getByText('尚未登入')).toBeTruthy();
-    expect(within(panel!).getByText('The dedicated Hermes profile is missing.')).toBeTruthy();
+    expect(within(panel!).getByText('尚未建立專用 Hermes profile（line-enterprise-ai）。請由管理者在應用外建立後重新檢查。')).toBeTruthy();
+    expect(within(panel!).queryByText('The dedicated Hermes profile is missing.')).toBeNull();
     expect(within(panel!).queryByRole('button')).toBeNull();
     const defaultSelect = screen.getByLabelText('預設 Agent') as HTMLSelectElement;
     expect(Array.from(defaultSelect.options).map((option) => option.textContent)).toContain('Hermes');
+  });
+
+  it('shows localized copy instead of the raw English detail when the Hermes status check fails', async () => {
+    const api = fakeApi();
+    api.getSnapshot = vi.fn(async () => ({ ...snapshot, providers: [
+      ...snapshot.providers,
+      { provider: 'hermes' as const, status: 'error' as const, detail: 'The Hermes home folder is not set.' },
+    ] }));
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole('button', { name: '設定' }));
+    fireEvent.click(await screen.findByRole('tab', { name: '助理' }));
+    const panel = (await screen.findByRole('heading', { name: 'Hermes' })).closest('section');
+    expect(panel).toBeTruthy();
+    expect(within(panel!).getByText('Hermes 狀態檢查失敗，請聯絡管理者。')).toBeTruthy();
+    expect(within(panel!).queryByText('The Hermes home folder is not set.')).toBeNull();
+    expect(within(panel!).queryByRole('button')).toBeNull();
   });
 
   it('opens a stored retired accounts page as Settings on the 系統 tab', async () => {

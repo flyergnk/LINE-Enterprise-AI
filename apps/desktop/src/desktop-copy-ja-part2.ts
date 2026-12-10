@@ -42,6 +42,8 @@ export const JAPANESE_DESKTOP_COPY_PART2: Partial<Record<keyof typeof ENGLISH_DE
   allow130: '✓ 許可',
   logOutOfArg0Cli: '{arg0} CLI からログアウトしますか？',
   agyLoginInTerminal: 'ターミナルで agy を実行して Google アカウントでログインしてください。',
+  hermesProfileMissing: '専用 Hermes プロフィール（line-enterprise-ai）がまだ作成されていません。管理者がアプリ外で作成してから、再度確認してください。',
+  hermesCheckFailed: 'Hermes の状態確認に失敗しました。管理者にご連絡ください。',
   arg0StatusActionCompleted: '{arg0} の状態操作が完了しました。',
   arg0StatusActionFailed: '{arg0} の状態操作に失敗しました。',
   recheckArg0: '{arg0} を再確認',

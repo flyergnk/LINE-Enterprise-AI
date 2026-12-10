@@ -43,6 +43,8 @@ export const KOREAN_DESKTOP_COPY_PART2 = {
   allow130: '✓ 허용',
   logOutOfArg0Cli: '{arg0} CLI에서 로그아웃할까요?',
   agyLoginInTerminal: '터미널에서 agy를 실행하여 Google 계정으로 로그인하세요.',
+  hermesProfileMissing: '전용 Hermes 프로필(line-enterprise-ai)이 아직 생성되지 않았습니다. 관리자가 앱 외부에서 생성한 후 다시 확인해 주세요.',
+  hermesCheckFailed: 'Hermes 상태 확인에 실패했습니다. 관리자에게 문의하세요.',
   arg0StatusActionCompleted: '{arg0} 상태 작업이 완료되었습니다.',
   arg0StatusActionFailed: '{arg0} 상태 작업에 실패했습니다.',
   recheckArg0: '{arg0} 다시 확인',
