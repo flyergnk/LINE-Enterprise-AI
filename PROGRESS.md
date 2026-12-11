@@ -117,6 +117,13 @@
 - not_loaded 氣泡標籤＝hermes job 必然逾 MCP 觀察窗（hermes 無 MCP 通道）的既有展示現象，非失敗原因；mint 區塊的 hermes 跳過另有包（⑧b 候選）。
 - 測試：agent-service-hermes 27（既有 18＋新 9）；agent-bridge 467 不退步；typecheck 全綠。
 
+### 階段⑨：renderer 白屏自動偵測與恢復（commit 見 git log 最新一筆）
+
+- 使用者回報「視窗在但沒反應（白屏/卡死）」時機不定。實證：Windows 事件紀錄無 Application Error、內嵌 pg 正常關启、無資源洩漏、無殭屍子程 → 判定 Electron renderer 層消失；现行程式對此無任何自救。
+- 新增 renderer-resilience.ts（純策略＋薄接線，比照 hermes-resume-retry 風格）：render-process-gone 可恢復原因自動 reload；unresponsive 5 秒寬限後 reload；responsive 記 recovered。防風暴：60 秒窗內上限 3 次；quitting 不 reload；listener 生命週期完整（closed 拆、重複 install 不殘留）。
+- 診斷固定碼 8 個進系統紀錄卡片（操作 renderer／stage execute，沿用 ipc.ts 先例；138 migration 鎖 trigger 詞彙故不用 runtime 一詞）。白屏事故今後在卡片留原因碼。
+- 測試：新增 39（純函式 18＋固定碼 9＋薄接線 12）；橋 467、hermes 35、ipc 13 不退步；typecheck 全綠。
+
 ## 已知缺口（後續包，本輪未做）
 
 - **judge()（包3 已修，commit 1c439ac）**：對 hermes 的 judge 呼叫在 `judge()` 早退 `HERMES_JUDGE_UNSUPPORTED`（在任何 spawn／resolve 之前）。實證依據：Hermes CLI v0.23.6 無真正零工具模式（`-t ''` 落回預設 toolsets、無空／none toolset、`--safe-mode` 保留內建工具），而 judge 契約核心是「零工具」；呼叫端（附件分類、todo judge、turn-review）對 reject 一律安全收斂（不回覆／todo 留 open）。hermes 聊天室的判斷呼叫目前為安全拒絕；若未來 Hermes 提供真正零工具模式，再審實行 hermesJudgeArguments。
