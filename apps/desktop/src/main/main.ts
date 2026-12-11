@@ -21,6 +21,7 @@ import { APP_USER_MODEL_ID, resolveDefaultAppIcon } from './app-icon.js';
 import { createFileTypeIconResolver } from './file-type-icon.js';
 import { createMainWindowOptions } from './main-window-options.js';
 import { createWindowGeometryPersistence, readWindowGeometry } from './window-geometry.js';
+import { installRendererResilience } from './renderer-resilience.js';
 import { isAllowedNavigation, rendererContentSecurityPolicy } from './security.js';
 import { agentBridgeEnabled, isPackagedHeadlessSmoke, registerMainWindowReadyDisplay } from './startup-mode.js';
 import { resolveClaudeToolHook, resolveCodexPermissionHook, resolveDatabaseMigrations, resolveJobHost, resolveSkillsDirectory, resolveWorkerEntry } from './resources.js';
@@ -196,6 +197,8 @@ async function initializeLocaleSettings(): Promise<void> {
   await localeSettings.load();
 }
 let windowGeometryPersistence: ReturnType<typeof createWindowGeometryPersistence> | undefined;
+/** 階段⑨ renderer 韌性：每個建好的視窗安裝一次；視窗 `closed` 或下一次安裝前先 dispose，避免重複綁定。 */
+let rendererResilience: { dispose(): void } | undefined;
 let tray: Tray | null = null;
 let relaunchScheduled = false;
 /** Set at the start of the lifecycle exit adapter. The process is then leaving, even if app.exit(0) returns to its caller. */
@@ -686,6 +689,15 @@ async function createWindow(setupOnly = false) {
       stopEmbeddedServerForSessionEnd,
     ]));
   }
+  // 階段⑨ renderer 韌性接線：render-process-gone／unresponsive／responsive 事件轉給純決策函式
+  // decideRendererResilience（見 renderer-resilience.ts；防重載風暴、關閉中不 reload、固定診斷碼）。
+  rendererResilience?.dispose();
+  rendererResilience = installRendererResilience({
+    window,
+    contents: view,
+    onDiagnostic: reportRuntimeFailure,
+    isQuitting: () => exitStarted || relaunchScheduled,
+  });
   if (rendererUrl.startsWith('file:')) await window.loadFile(rendererFile);
   else await window.loadURL(rendererUrl);
 }
