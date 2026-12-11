@@ -17,6 +17,7 @@ import { personaPromptSection } from './agent-persona.js';
 import type { ReplyContext, ReplyContextResolver } from './agent-reply-context.js';
 import { NO_LOCAL_FILE_MEMORY_RULE, effectiveRunAccess, extensionServerNames, type ResidentReaped, type ResidentSteerResult, type ResidentSubagentEvent, type ResidentTurnOptions } from '@line-agent/agent-bridge';
 import { decideSelfHeal, emptyReplyFailure, isBlankCompletion, markAfterSelfHeal, needsLineSendCheck, type FailedAgentEvent, type SelfHealContext } from './agent-self-heal.js';
+import { isHermesResumeFailure } from './hermes-resume-retry.js';
 import { formatAskerLine, formatIdentityBlock, withAgentRoomHistoryHint, withIdentityBlock, withMcpSkill, withOutputChannel, type JobIdentityView } from './mcp-skill.js';
 import { buildTranscript, withTranscriptPreamble } from './agent-transcript.js';
 import { agentUpgradeNoticeText, type AgentUpgradeNotice } from './agent-upgrade-notice.js';
@@ -2675,10 +2676,27 @@ ${scheduleContext}` : request.prompt;
             && (live?.segment?.segmentsRun ?? 0) <= 1
             && (await this.agents.getJob(job.jobId))?.status === 'running'
             && await this.shouldSelfHeal(job.jobId, event, execution.deadlineExceeded)) { heldFailure = event; break; }
+          // Stage 8a: a Hermes one-shot run whose resume failed gets ONE more attempt without resume, mirroring the Codex
+          // retry-without-resume precedent above. The Hermes CLI folds both resume failures (a missing session, or a session
+          // created with a different `-t` policy) into PROVIDER_FAILED with the fingerprint in the message
+          // (isHermesResumeFailure); only a run that carried a resume id is a candidate, and the retry runs only once.
+          if (event.type === 'failed' && hermesOneShot && attempt === 1 && attemptRequest.resumeSessionId !== undefined
+            && isHermesResumeFailure(event)
+            && (await this.agents.getJob(job.jobId))?.status === 'running'
+            && await this.shouldSelfHeal(job.jobId, event, execution.deadlineExceeded)) { heldFailure = event; break; }
           if (event.type === 'failed' && healed) event = markAfterSelfHeal(event);
           // CliTalkAgent always clears the stored provider session for this failure; without it the next job resumes the dead thread again.
           // The retry path cleared it before attempt 2, and attempt 2 has no resume id, so this is the final failure of attempt 1 only.
           if (event.type === 'failed' && codexOneShot && event.code === 'RESUME_NOT_FOUND' && sessionKey && resume && resume.generation === sessionGeneration) {
+            await this.agents.clearExternalSession(sessionKey, sessionGeneration, resume.externalSessionId)
+              .catch((error: unknown) => this.reportFailure('persist', error, job.jobId));
+          }
+          // Stage 8a: the same rule for a Hermes resume-type failure that gets no heal (a LINE send was committed or the
+          // deadline fired): the stored session is dead or its policy conflicts with the whitelist, so it is forgotten here
+          // and the next job starts fresh. When the heal runs, the retry block below clears the session before attempt 2;
+          // this path only runs when the failure ends the job (the held event breaks above before it).
+          if (event.type === 'failed' && hermesOneShot && attemptRequest.resumeSessionId !== undefined && isHermesResumeFailure(event)
+            && sessionKey && resume && resume.generation === sessionGeneration) {
             await this.agents.clearExternalSession(sessionKey, sessionGeneration, resume.externalSessionId)
               .catch((error: unknown) => this.reportFailure('persist', error, job.jobId));
           }
@@ -2808,12 +2826,12 @@ ${scheduleContext}` : request.prompt;
           }
           break;
         }
-        if (heldFailure && (residentTurn || codexOneShot || taskId !== null) && !execution.deadlineExceeded && (await this.agents.getJob(job.jobId))?.status === 'running') {
+        if (heldFailure && (residentTurn || codexOneShot || hermesOneShot || taskId !== null) && !execution.deadlineExceeded && (await this.agents.getJob(job.jobId))?.status === 'running') {
           // Attempt 2: reset this key only, forget the stored provider session id, and run without a resume id.
           if (residentTurn) {
             this.reportSelfHeal(heldFailure.code, job.jobId);
             try { this.bridge.resetResidents?.((candidate) => candidate === residentTurn!.key); } catch (error) { this.reportFailure('execute', error, job.jobId); }
-          } else this.reportRecovered('resume_not_found_retry', job.jobId);
+          } else this.reportRecovered(hermesOneShot ? 'hermes_resume_retry' : 'resume_not_found_retry', job.jobId);
           if (sessionKey && resume && resume.generation === sessionGeneration) {
             await this.agents.clearExternalSession(sessionKey, sessionGeneration, resume.externalSessionId)
               .catch((error: unknown) => this.reportFailure('persist', error, job.jobId));
