@@ -110,6 +110,13 @@
 - 驗證：typecheck 全綠；agent-bridge 467；hermes-tool-policy 8＋agent-service-hermes 18；repository 7/7（臨時 trust 集群 port 54330，測後拆除）；diff 掃描繁中零簡體。
 
 
+### 階段⑧a：Hermes resume 失敗自愈（3f2f159）
+
+- 使用者回報：1:1 訊息沒回應＋氣泡「Agent 無法完成這次工作／LINE 工具未載入」。源碼外 CLI 實測定錨根因：hermes resume 不存在的 session → EXIT 1；resume 既有 session 但本次 -t 白名單與該 session 建立時的政策不同 → EXIT 2（resume 禁止變更工具政策）。⑥ 白名單部署後舊 session（無 -t 時代）.resume 必衝突；失敗輸出空 session_id 使 DB 卡死指向壞 session，每輪必挂。
+- 修復：鏡像 codex「retry without resume」先例——resume 型失敗（指紋 no session found／unsupported on resume／--toolsets differs，純函式 hermes-resume-retry.ts）→ 同 job 以不帶 resume 的 fresh 重跑一次；成功後 bindSession 寫回新 session id 覆蓋舊值；heal 被拒（LINE 已送／deadline）時仍清除死 session，下一個 job 直接 fresh。診斷固定碼 hermes_resume_retry，不含敏感內容。
+- not_loaded 氣泡標籤＝hermes job 必然逾 MCP 觀察窗（hermes 無 MCP 通道）的既有展示現象，非失敗原因；mint 區塊的 hermes 跳過另有包（⑧b 候選）。
+- 測試：agent-service-hermes 27（既有 18＋新 9）；agent-bridge 467 不退步；typecheck 全綠。
+
 ## 已知缺口（後續包，本輪未做）
 
 - **judge()（包3 已修，commit 1c439ac）**：對 hermes 的 judge 呼叫在 `judge()` 早退 `HERMES_JUDGE_UNSUPPORTED`（在任何 spawn／resolve 之前）。實證依據：Hermes CLI v0.23.6 無真正零工具模式（`-t ''` 落回預設 toolsets、無空／none toolset、`--safe-mode` 保留內建工具），而 judge 契約核心是「零工具」；呼叫端（附件分類、todo judge、turn-review）對 reject 一律安全收斂（不回覆／todo 留 open）。hermes 聊天室的判斷呼叫目前為安全拒絕；若未來 Hermes 提供真正零工具模式，再審實行 hermesJudgeArguments。
