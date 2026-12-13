@@ -26,7 +26,7 @@
 </tr>
 </table>
 
-v1.0.560 · Fixes automatic updates on Windows. If you use v1.0.557–v1.0.559, download and run the new installer once. For the portable edition, extract the complete new ZIP to a fresh folder. [v1.0.559 → v1.0.560 Release notes](docs/releases/v1.0.560.md)
+v1.0.561 · Fixes OAuth sign-in for CoScribe and other MCP servers whose public IPv4 addresses were incorrectly blocked before the browser opened. [v1.0.560 → v1.0.561 Release notes](docs/releases/v1.0.561.md)
 
 ## Installation
 
