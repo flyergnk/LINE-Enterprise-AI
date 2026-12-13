@@ -124,6 +124,15 @@
 - 診斷固定碼 8 個進系統紀錄卡片（操作 renderer／stage execute，沿用 ipc.ts 先例；138 migration 鎖 trigger 詞彙故不用 runtime 一詞）。白屏事故今後在卡片留原因碼。
 - 測試：新增 39（純函式 18＋固定碼 9＋薄接線 12）；橋 467、hermes 35、ipc 13 不退步；typecheck 全綠。
 
+### 階段⑩：用戶權限工具白名單改下拉選單（commit 見 git log 最新一筆）
+
+- 動機：逐用戶白名單是自由文字輸入（逗號分隔），管理員打字錯誤直接吃儲存拒絕。改為目錄下拉多選，零自由文字輸入。
+- contracts 新增 `HERMES_CATALOG_TOOLSETS`（28 個名稱，全數通過 `HERMES_TOOLSET_NAME_PATTERN`；index.ts export * 自動帶出）。定位＝純 UI 目錄：派工驗證邊界不變（仍 pattern＋上限 24），目錄外已儲存名稱仍可儲存，派工鏈與 IPC schema 未動。
+- 新共用元件 `renderer/components/ToolsetPicker.tsx`：切換按鈕（aria-haspopup=listbox＋aria-expanded，空選顯示 noneLabel、非空顯示 countLabel）；已選以膠囊 chips（沿用 .hermes-toolset-chip，每顆 × 移除鈕）；展開 listbox 多選面板＝目錄全部名稱＋目錄外已儲存名稱附加在後（儲存永不遺失非目錄名）；Escape 關閉並回focus按鈕、外部 mousedown 關閉；disabled 全禁。labels 全由父層 desktopText 傳入（不吃 i18n hook），全域卡片日後可重用。
+- UserToolPolicySettings 改接：drafts 由 Record<string,string> 改 Record<string,string[]>，save 直接送陣列（不再 split）；remove／訊息／invalid 提示邏輯不變，'Bad Name' 型已儲存名仍以 chip＋選取中的附加選項呈現、可取消勾選。
+- 文案四語：userToolPolicyInputAria 改下拉語意，新增 userToolPolicyPickerNone／PickerCount／ChipRemove（ja/ko 進 part9）。
+- 測試：ToolsetPicker 9（含目錄 28 名稱與 pattern 驗證）、UserToolPolicySettings 原 5 情境語意保留改新 UI 選擇器；ja/ko coverage＋part9 綠；HermesToolPolicySettings 全域卡片回歸不受影響（其 hermesToolPolicyInputLabel 維持逗號輸入＝本包範圍外）；App.test 245 綠。desktop-i18n 既有 6 失敗經 stash 與 HEAD 比對＝本包前已存在（EN groupAdminRoleHelp 內嵌 /權限、ja/ko 完整度斷言滯留 747），非本包引入。typecheck 全綠。
+
 ## 已知缺口（後續包，本輪未做）
 
 - **judge()（包3 已修，commit 1c439ac）**：對 hermes 的 judge 呼叫在 `judge()` 早退 `HERMES_JUDGE_UNSUPPORTED`（在任何 spawn／resolve 之前）。實證依據：Hermes CLI v0.23.6 無真正零工具模式（`-t ''` 落回預設 toolsets、無空／none toolset、`--safe-mode` 保留內建工具），而 judge 契約核心是「零工具」；呼叫端（附件分類、todo judge、turn-review）對 reject 一律安全收斂（不回覆／todo 留 open）。hermes 聊天室的判斷呼叫目前為安全拒絕；若未來 Hermes 提供真正零工具模式，再審實行 hermesJudgeArguments。
