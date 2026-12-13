@@ -4,13 +4,14 @@ import {
   type HermesToolPolicyInvalidReason, type UserToolPolicyEntry,
 } from '@line-agent/contracts';
 import type { DesktopApi } from '../../preload/api.js';
+import { ToolsetPicker } from '../components/ToolsetPicker.js';
 import { useDesktopText, useLocaleFormatters, useSafeErrorText } from '../desktop-i18n.js';
 
-/** The stored toolsets stay unknown on the wire; returns the editable text when the row holds a string list, '' otherwise. */
-function rowDraft(entry: UserToolPolicyEntry): string {
+/** The editable draft of a row: the stored list verbatim when it is a string array (names outside the catalog stay visible), [] otherwise. */
+function rowDraft(entry: UserToolPolicyEntry): string[] {
   const toolsets = entry.toolsets;
-  if (!Array.isArray(toolsets) || !toolsets.every((item) => typeof item === 'string')) return '';
-  return toolsets.join(', ');
+  if (!Array.isArray(toolsets) || !toolsets.every((item) => typeof item === 'string')) return [];
+  return [...toolsets];
 }
 
 /** The codes of a rejected save map to the fixed fallback reason of the same shape as an unusable stored row (the Hermes card uses the same mapping). */
@@ -29,7 +30,7 @@ export function UserToolPolicySettings({ api }: { api: DesktopApi }) {
   const safeErrorText = useSafeErrorText();
   const { formatDate } = useLocaleFormatters();
   const [entries, setEntries] = useState<UserToolPolicyEntry[] | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [drafts, setDrafts] = useState<Record<string, string[]>>({});
   const [loaded, setLoaded] = useState(false);
   const [busyMid, setBusyMid] = useState<string | null>(null);
   const [message, setMessage] = useState('');
@@ -57,12 +58,12 @@ export function UserToolPolicySettings({ api }: { api: DesktopApi }) {
 
   async function save(mid: string) {
     if (busyMid) return;
-    const toolsets = (drafts[mid] ?? '').split(',').map((part) => part.trim()).filter((part) => part.length > 0);
+    const toolsets = [...(drafts[mid] ?? [])];
     setBusyMid(mid); setMessage('');
     try {
       await api.setUserToolPolicyForUser(mid, toolsets);
       setEntries((current) => current?.map((entry) => entry.mid === mid ? { ...entry, toolsets: [...toolsets], invalid: undefined } : entry) ?? null);
-      setDrafts((current) => ({ ...current, [mid]: toolsets.join(', ') }));
+      setDrafts((current) => ({ ...current, [mid]: [...toolsets] }));
       setMessage(desktopText('userToolPolicySaved', { arg0: mid }));
     } catch (error) {
       const reason = rejectedReason(error);
@@ -96,9 +97,12 @@ export function UserToolPolicySettings({ api }: { api: DesktopApi }) {
       </div>
       <div className="user-tool-policy-row-body">
         <span className="muted">{desktopText('userToolPolicyWhitelist')}</span>
-        <input value={drafts[entry.mid] ?? ''} disabled={busyMid !== null || !loaded}
-          aria-label={desktopText('userToolPolicyInputAria')}
-          onChange={(event) => { setDrafts((current) => ({ ...current, [entry.mid]: event.target.value })); setMessage(''); }} />
+        <ToolsetPicker value={drafts[entry.mid] ?? []} disabled={busyMid !== null || !loaded}
+          ariaLabel={desktopText('userToolPolicyInputAria')}
+          noneLabel={desktopText('userToolPolicyPickerNone')}
+          countLabel={(count) => desktopText('userToolPolicyPickerCount', { arg0: count })}
+          removeLabel={(name) => desktopText('userToolPolicyChipRemove', { arg0: name })}
+          onChange={(next) => { setDrafts((current) => ({ ...current, [entry.mid]: next })); setMessage(''); }} />
         <button aria-label={desktopText('userToolPolicySaveForUser', { arg0: entry.mid })} disabled={busyMid !== null || !loaded} onClick={() => void save(entry.mid)}>{desktopText('save')}</button>
         <button aria-label={desktopText('userToolPolicyDeleteForUser', { arg0: entry.mid })} disabled={busyMid !== null || !loaded} onClick={() => void remove(entry.mid)}>{desktopText('delete')}</button>
       </div>

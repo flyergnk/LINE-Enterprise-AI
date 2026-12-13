@@ -86,6 +86,18 @@ export const HERMES_TOOLSET_LIMIT = 24;
 /** The built-in whitelist a Hermes run falls back to when the stored policy row is unusable (stage 6a); the settings page (stage 6b) offers the same list. */
 export const HERMES_DEFAULT_TOOLSETS: readonly string[] = Object.freeze(['code_execution', 'todo', 'clarify']);
 
+/**
+ * The curated UX catalog the settings dropdown offers (stage 10). This is NOT a validation boundary: dispatch still
+ * accepts any name matching HERMES_TOOLSET_NAME_PATTERN up to HERMES_TOOLSET_LIMIT, and a stored name outside this
+ * catalog stays editable and saveable (the picker renders it as an extra option so it is never silently dropped).
+ */
+export const HERMES_CATALOG_TOOLSETS: readonly string[] = Object.freeze([
+  'web', 'search', 'browser', 'terminal', 'file', 'code_execution', 'vision', 'video',
+  'image_gen', 'video_gen', 'x_search', 'tts', 'stt', 'skills', 'todo', 'kanban',
+  'memory', 'context_engine', 'session_search', 'connections', 'clarify', 'delegation',
+  'cronjob', 'discord', 'discord_admin', 'computer_use', 'debugging', 'safe',
+]);
+
 /** The fixed fallback reasons of the stored Hermes tool policy row; the settings page shows one localized sentence per reason. */
 export const HermesToolPolicyInvalidReasonSchema = z.enum(['shape', 'empty', 'limit', 'name']);
 export type HermesToolPolicyInvalidReason = z.infer<typeof HermesToolPolicyInvalidReasonSchema>;
