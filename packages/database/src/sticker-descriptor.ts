@@ -16,14 +16,15 @@ function idText(value: unknown): string | null {
   return text !== null && /^\d{1,20}$/.test(text) ? text : null;
 }
 
-function describe(metadata: Record<string, unknown> | null): StickerDescriptor | null {
+/** `altTextLimit` null keeps the full alt text: an Agent reader redacts the full text first, then cuts. */
+function describe(metadata: Record<string, unknown> | null, altTextLimit: number | null): StickerDescriptor | null {
   if (!metadata) return null;
   const stickerId = idText(metadata.STKID);
   if (stickerId === null) return null;
   const rawAltText = metadata.STKTXT;
-  const cleanedAltText = typeof rawAltText === 'string'
-    ? rawAltText.replace(/[\u0000-\u001f\u007f-\u009f]/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 200)
-    : '';
+  const flatAltText = typeof rawAltText === 'string'
+    ? rawAltText.replace(/[\u0000-\u001f\u007f-\u009f]/gu, ' ').replace(/\s+/gu, ' ').trim() : '';
+  const cleanedAltText = altTextLimit === null ? flatAltText : flatAltText.slice(0, altTextLimit);
   return { stickerId, animated: metadata.STKOPT === 'A', altText: cleanedAltText || null };
 }
 
@@ -39,7 +40,8 @@ function nativeMetadata(native: unknown): Record<string, unknown> | null {
   } catch { return null; }
 }
 
-export function parseLineStickerDescriptor(raw: unknown): StickerDescriptor | null {
+export function parseLineStickerDescriptor(raw: unknown, options: Readonly<{ fullAltText?: boolean }> = {}): StickerDescriptor | null {
   const root = record(raw);
-  return describe(record(record(root?.message)?.contentMetadata)) ?? describe(nativeMetadata(root?.native));
+  const limit = options.fullAltText ? null : 200;
+  return describe(record(record(root?.message)?.contentMetadata), limit) ?? describe(nativeMetadata(root?.native), limit);
 }

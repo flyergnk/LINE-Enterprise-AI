@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AccountMode, AgentProvider, ConversationKey, InboundEnvelope, ReplyConversationKey, LineWorkerCommand, LineWorkerEvent, WorkerBinding } from '@line-agent/contracts';
-import { isReplyChatType, diagnosticFailure, TalkInboundEnvelopeSchema, normalizeMentionRanges, type SafeDiagnostic } from '@line-agent/contracts';
+import { isReplyChatType, diagnosticFailure, holdsSecret, TalkInboundEnvelopeSchema, normalizeMentionRanges, type SafeDiagnostic } from '@line-agent/contracts';
 import type { AccountRepository, AdminRepository, AdmissionBatch, AgentJobStatusProjection, CommunityMemberGrantRepository, FriendWhitelistRepository, MessageRepository, RoutingDecision, SettingsRepository } from '@line-agent/database';
 import type { ExternalMonitorAgentReceipt, TaskTriggerProbe } from '@line-agent/database';
 import { bridgeNativeEnvelope, normalizedFallbackOrder, routeKeyFor, type AccountSource } from '@line-agent/database';
@@ -147,7 +147,7 @@ export class LineService {
     private readonly attachments?: AttachmentControl,
     private readonly onInboundEnvelope?: (envelope: Extract<LineWorkerEvent, { type: 'batch' }>['envelopes'][number],
       secretCandidate?: Readonly<{ code: string; exact: boolean }> | null, ownMid?: string | null,
-      binding?: BoundWorker) => Promise<boolean>,
+      binding?: BoundWorker, holdsSecret?: boolean) => Promise<boolean>,
     private readonly admins?: AdminRepository,
     private readonly workspaceAuthority: { inspect(): Promise<WorkspaceInspection> } = { async inspect() {
       return { status: 'unavailable', version: 0, configuredPath: null,
@@ -156,7 +156,7 @@ export class LineService {
     private readonly roomControl?: RoomControlHandler,
     private readonly friendWhitelist?: Pick<FriendWhitelistRepository, 'getActiveAuthorization'>,
     private readonly classifyInbound?: (envelope: Extract<LineWorkerEvent, { type: 'batch' }>['envelopes'][number],
-      candidate: Readonly<{ code: string; exact: boolean }> | null, ownMid: string | null) => Promise<boolean>,
+      candidate: Readonly<{ code: string; exact: boolean }> | null, ownMid: string | null, holdsSecret?: boolean) => Promise<boolean>,
     private readonly publishCommittedJobStatuses?: (statuses: readonly NonNullable<Awaited<ReturnType<MessageRepository['ingestBatchAndRoute']>>['jobStatuses'][number]>[]) => void,
     private readonly permissionCommands?: Pick<PermissionCommandService, 'classify' | 'enqueue'>,
     private readonly publishReadPositionChanges?: (changes: readonly Readonly<{ key: ConversationKey; messageId: string }>[]) => void,
@@ -962,7 +962,10 @@ export class LineService {
       const own = typeof envelope.raw === 'object' && envelope.raw !== null && !Array.isArray(envelope.raw)
         && typeof envelope.raw.square === 'object' && envelope.raw.square !== null && !Array.isArray(envelope.raw.square) && envelope.raw.square.own === true;
       // A startup batch holds events that were queued before this worker instance started (the closed period): no message of it routes.
-      const closed = existingRoutes.has(envelope.messageId) || own || event.startup === true;
+      // Central secret gate: a message that holds a verification code or a room token (text, attachment names, mime types, raw data) gets
+      // no route, no job and no fixed reply. It is stored by the ingest path of the batch.
+      const closed = existingRoutes.has(envelope.messageId) || own || event.startup === true
+        || holdsSecret(envelope.text, envelope.raw, envelope.attachments.map((item) => [item.name, item.mimeType]));
       if (closed) {
         decisions.push({ eligible: false, action: 'ignore' });
         routes.push({ envelope, key, ownMid: null, routed: { type: 'ignore' }, open: false });
@@ -1116,7 +1119,10 @@ export class LineService {
       const cursor = { version: 1 as const, revision: '0', globalRev: '0', individualRev: '0' };
       await this.handleWorkerEventInLane(binding.workerInstanceId, { type: 'batch', ...pickWorkerBinding(binding),
         batchId: `monitor:${receipt.sourceId}:${receipt.observationId}`, cursorBefore: cursor, cursorAfter: cursor,
-        envelopes: [envelope] }, { recovered: true, receiptCurrent: true, sensitive: false, monitorReceipt: receipt });
+        envelopes: [envelope] }, { recovered: true, receiptCurrent: true,
+        // The decision of the native observation (text, attachment names, native payload, raw): the envelope above has no raw data.
+        sensitive: holdsSecret(observation.text, (observation.attachments ?? []).map((item) => [item.name, item.mimeType]),
+          observation.nativePayload ?? null, observation.livePayload?.raw ?? null), monitorReceipt: receipt });
       if (this.bindings.get(binding.workerInstanceId) !== binding) throw new Error('Monitor Agent binding changed');
     });
   }
@@ -1312,8 +1318,7 @@ export class LineService {
         if (envelope.accountId !== binding.accountId || envelope.chatType !== event.chatType || envelope.chatId !== event.chatId) {
           throw new Error('History envelope source mismatch');
         }
-        const historyEnvelope = sanitizeRoomControlEnvelope({ ...envelope, ingestion: { ...envelope.ingestion, source: 'history' as const } });
-        const archived = sanitizeInbound(historyEnvelope).envelope;
+        const archived = sanitizeInbound({ ...envelope, ingestion: { ...envelope.ingestion, source: 'history' as const } }).stored;
         const result = await this.messages.ingestAndRoute(archived, { eligible: false });
         if (result.disposition === 'inserted' || result.messageChanged) changedMessageIds.push(archived.messageId);
         if (result.disposition === 'inserted' && this.attachments) {
@@ -1334,16 +1339,21 @@ export class LineService {
     const prepared = event.envelopes.map((original) => {
       const ownMid = original.chatType === 'direct' || (original.accountId === binding.accountId && event.accountId === binding.accountId)
         ? account?.ownMid ?? null : null;
-      const ingress = sanitizeInbound(sanitizeRoomControlEnvelope(original), account?.ownMid ? { ownMid: account.ownMid } : {});
-      return { ...ingress, envelope: ingress.envelope,
+      const ingress = sanitizeInbound(original, account?.ownMid ? { ownMid: account.ownMid } : {});
+      // `envelope` is the in-memory safe copy (codes and room tokens replaced) for routing and callbacks; `stored` goes to the database.
+      const control = classifyRoomControl(original);
+      // The central secret gate: one decision per inbound message (a monitor receipt carries the decision of its native observation).
+      // A message that holds a secret is also `sensitive`, so every later check (routing, tasks, Sessions, replies) agrees with the gate.
+      const secret = ingress.holdsSecret || control.type !== 'none' || (recovered?.monitorReceipt !== undefined && recovered.sensitive);
+      return { ...ingress, envelope: sanitizeRoomControlEnvelope(ingress.envelope), stored: ingress.stored,
         secretCandidate: original.accountId === binding.accountId && event.accountId === binding.accountId
           ? ingress.secretCandidate : null,
-        ownMid, control: classifyRoomControl(ingress.envelope),
-        ...(recovered && !recovered.monitorReceipt ? { sensitive: recovered.sensitive } : {}) };
+        ownMid, control, holdsSecret: secret,
+        sensitive: (recovered && !recovered.monitorReceipt ? recovered.sensitive : ingress.sensitive) || secret };
     });
     const useIndependentIngest = typeof (this.messages as unknown as { ingestBatchSource?: unknown }).ingestBatchSource === 'function';
-    if (useIndependentIngest && !recovered) await this.messages.prepareBatchConversations({ ...event, envelopes: prepared.map(({ envelope }) => envelope) });
-    const sourceBatch = { ...event, envelopes: prepared.map(({ envelope }) => envelope) };
+    if (useIndependentIngest && !recovered) await this.messages.prepareBatchConversations({ ...event, envelopes: prepared.map(({ stored }) => stored) });
+    const sourceBatch = { ...event, envelopes: prepared.map(({ stored }) => stored) };
     if (!recovered?.monitorReceipt && (event.startupSync === true || (event.startupSync === undefined && this.isStartupSyncActive(binding)))) {
       const decisions: RoutingDecision[] = prepared.map(() => ({ eligible: false, action: 'ignore' }));
       let result: Awaited<ReturnType<MessageRepository['ingestBatchAndRoute']>>;
@@ -1385,9 +1395,13 @@ export class LineService {
     // A direct message, or a message that mentions the Agent or replies to someone, may get a chat job that answers a task target.
     // Its rules wake of the tasks is not part of the ingress commit: the code below sends it after the commit (after the chat job, or at once).
     const skipTaskCaptureIds = new Set<string>();
+    // A message that holds a room token (text, attachment name or raw) never starts a task job: the ingress capture is skipped and no wake follows.
+    const reservedTokenIds = new Set(prepared.filter((item) => item.holdsSecret || item.control.type !== 'none').map((item) => item.envelope.messageId));
+    for (const id of reservedTokenIds) skipTaskCaptureIds.add(id);
     if (this.taskChat && !recovered && account?.mode !== 'PAUSED') {
       for (const { envelope, ownMid, sensitive } of prepared) {
         if (envelope.ingestion.source === 'live' && !sensitive && ownMid !== null && envelope.senderId !== ownMid
+          && !reservedTokenIds.has(envelope.messageId)
           && (envelope.chatType === 'direct' || hasOwnMention(envelope, ownMid) || envelope.replyToMessageId !== null)) skipTaskCaptureIds.add(envelope.messageId);
       }
     }
@@ -1406,8 +1420,8 @@ export class LineService {
       cursorAfter: event.cursorAfter }));
     if (ackPromise) void ackPromise.catch(() => undefined);
     const administrative = new Set<string>();
-    for (const { envelope, secretCandidate, ownMid } of prepared) {
-      if (await this.classifyInbound?.(envelope, secretCandidate, ownMid)) administrative.add(envelope.messageId);
+    for (const { envelope, secretCandidate, ownMid, holdsSecret: locked } of prepared) {
+      if (await this.classifyInbound?.(envelope, secretCandidate, ownMid, locked)) administrative.add(envelope.messageId);
     }
     const existingRoutes = await existingRoutesPromise;
     const workspace = await workspacePromise;
@@ -1447,13 +1461,14 @@ export class LineService {
     const acpBotDispatches = new Map<string, AcpBotRoute>();
     const contactSessionDispatches = new Map<string, { sessionKey: string }>();
     let monitorLiveFallback = false;
-    for (const [preparedIndex, { envelope, ownMid, control, sensitive }] of prepared.entries()) {
+    for (const [preparedIndex, { envelope, ownMid, control, sensitive, holdsSecret: locked }] of prepared.entries()) {
       const key: ReplyConversationKey = { accountId: envelope.accountId, chatType: envelope.chatType, chatId: envelope.chatId };
       const conversation = await this.settings.getConversationAgent(key);
       const directAdmin = envelope.chatType === 'direct'
         ? await this.admins?.isPrimaryAdministrator(envelope.accountId, envelope.chatId, envelope.senderId) === true
         : false;
-      const permissionTicket = this.permissionCommands?.classify(envelope, directAdmin === true) ?? null;
+      // Central secret gate: a message that holds a verification code or a room token is no command, selection or prompt (it is stored only).
+      const permissionTicket = locked ? null : this.permissionCommands?.classify(envelope, directAdmin === true) ?? null;
       if (permissionTicket) permissionTickets.set(envelope, permissionTicket);
       const routeCtx = await this.routeContext(envelope, ownMid, key, conversation, directAdmin,
         control.type === 'none' && envelope.ingestion.source === 'live' && envelope.senderId !== ownMid && !administrative.has(envelope.messageId));
@@ -1468,7 +1483,7 @@ export class LineService {
       if (extensionTicket) extensionTickets.set(envelope, extensionTicket);
       // A message that the `/權限` or the `/擴充` dialogue claims gets no route, no Agent job and no auto-reply.
       const permissionClaimed = permissionTicketClaimed(permissionTicket) || extensionTicketClaimed(extensionTicket);
-      const routedTrigger = permissionClaimed || primaryAdminLookupFailed ? { type: 'ignore' as const }
+      const routedTrigger = permissionClaimed || primaryAdminLookupFailed || locked ? { type: 'ignore' as const }
         : routeTrigger(envelope, await routeCtx.triggerContext());
       // Free mode with the audience `whitelist`: a sender outside the whitelist is not added to the batch; the route is `ignore`, as with free mode off.
       const routedBase = routedTrigger.type === 'free_message' && !await routeCtx.freeSenderAllowed() ? { type: 'ignore' as const } : routedTrigger;
@@ -1737,10 +1752,10 @@ export class LineService {
       consumed.add(envelope.messageId);
       return envelope.accountId === binding.accountId && envelope.ingestion.source === 'live';
     });
-    for (const { envelope, secretCandidate, ownMid } of recovered?.monitorReceipt ? [] : admitted) {
+    for (const { envelope, secretCandidate, ownMid, holdsSecret: locked } of recovered?.monitorReceipt ? [] : admitted) {
       if (!this.isCurrentWorkerEvent(processInstanceId, event)) break;
       if (primaryAdminLookupFailedIds.has(envelope.messageId)) continue;
-      if (await this.onInboundEnvelope?.(envelope, secretCandidate, ownMid, binding)) administrative.add(envelope.messageId);
+      if (await this.onInboundEnvelope?.(envelope, secretCandidate, ownMid, binding, locked)) administrative.add(envelope.messageId);
     }
     if (!recovered && account?.mode !== 'PAUSED') {
       for (const { envelope } of admitted) {
@@ -1779,7 +1794,7 @@ export class LineService {
     // any other message wakes the tasks by the rules now (rules mode).
     if (this.taskChat && skipTaskCaptureIds.size > 0) {
       for (const { envelope } of admitted) {
-        if (!skipTaskCaptureIds.has(envelope.messageId)) continue;
+        if (!skipTaskCaptureIds.has(envelope.messageId) || reservedTokenIds.has(envelope.messageId)) continue;
         const source = { accountId: envelope.accountId, chatType: envelope.chatType, chatId: envelope.chatId, messageId: envelope.messageId };
         const chatMatches = chatTaskById.get(envelope.messageId);
         const heldMatches = turnHeldById.get(envelope.messageId);

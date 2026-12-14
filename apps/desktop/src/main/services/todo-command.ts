@@ -1,4 +1,4 @@
-import type { Todo, TodoSettableStatus, WritableConversationKey } from '@line-agent/contracts';
+import { redactForAgent, type Todo, type TodoSettableStatus, type WritableConversationKey } from '@line-agent/contracts';
 
 /** `/待辦` and `/todo` of the Primary Administrator in the one-to-one chat. `usage` is a malformed command. */
 export type TodoCommand =
@@ -64,8 +64,9 @@ const flat = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /** One list line: `<n>. <chat title>｜<sender name>｜<M/D HH:mm Taipei>｜<text, cut to 40 characters>`. */
 export function formatTodoLine(number: number, todo: Pick<Todo, 'chatTitle' | 'senderName' | 'createdAt' | 'text'>): string {
-  const text = Array.from(flat(todo.text)).slice(0, TODO_LINE_TEXT_MAX).join('');
-  return `${number}. ${flat(todo.chatTitle ?? '') || '未知聊天室'}｜${flat(todo.senderName ?? '') || '未知'}｜${formatTodoTime(new Date(todo.createdAt))}｜${text}`;
+  // The reply goes to LINE: the secret rules apply to the full text first, then the cut.
+  const text = Array.from(flat(redactForAgent(todo.text))).slice(0, TODO_LINE_TEXT_MAX).join('');
+  return `${number}. ${flat(redactForAgent(todo.chatTitle ?? '')) || '未知聊天室'}｜${flat(redactForAgent(todo.senderName ?? '')) || '未知'}｜${formatTodoTime(new Date(todo.createdAt))}｜${text}`;
 }
 
 /** The reply to `/待辦` (oldest first). The shown todos are the ones that the numbers point to. */

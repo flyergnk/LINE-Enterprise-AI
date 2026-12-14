@@ -2140,7 +2140,10 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
   startupCleanup.add(stopAcpBots);
   lineService = new LineService(accounts, messages, settings,
     { send: async (command) => { await sendLineCommand(command); } }, agentService, options.secretStore, attachmentService,
-    async (envelope, secretCandidate, ownMid, capturedBinding) => {
+    async (envelope, secretCandidate, ownMid, capturedBinding, holdsSecret) => {
+      // Central secret gate: a message with a verification code or a room token reaches only the add-friend code step
+      // (the exact code of the right sender in the right chat). No album task, pairing, command, selection or fixed reply.
+      if (holdsSecret === true) return await friendEnrollment.handle(envelope, secretCandidate, ownMid, capturedBinding, true);
       const postNotificationSubtype = nativePostNotificationSubtype(envelope);
       if (!runtime.isClosing() && capturedBinding?.mode === 'ACTIVE_CONTROL' && postNotificationSubtype === 'album') {
         const current = await options.workers.binding(envelope.accountId);
@@ -2173,7 +2176,9 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     }, admins, workspace, roomAutomation, friendWhitelist,
     // The restart classifier runs first on purpose: it must see every text of the sender to end an open question
     // (a `/` reply ends it and returns false, so the other classifiers still run). A `||` chain stops at the first true.
-    async (envelope, candidate, ownMid) => await restartCommand.classify(envelope, ownMid)
+    async (envelope, candidate, ownMid, holdsSecret) => holdsSecret === true
+      ? await friendEnrollment.classify(envelope, candidate, ownMid, true)
+      : await restartCommand.classify(envelope, ownMid)
       || adminPairings.classify(envelope)
       || await friendEnrollment.classify(envelope, candidate, ownMid)
       || await ownQr.classify(envelope, ownMid)

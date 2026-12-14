@@ -1,3 +1,5 @@
+import { redactForAgent } from '@line-agent/contracts';
+
 /** The system line before the messages of a Turn that was made with the mark `stalled` (the person stopped in the middle). */
 export const STALLED_TURN_LINE = '[LINEJS: the person stopped in the middle and is silent. Answer the clear parts now. Ask in one short line for the missing part. Keep the reply short.]';
 
@@ -54,11 +56,12 @@ const MARKERS: Readonly<Record<string, string>> = {
   location: '[位置]',
 };
 
+// The prompt goes to the Agent: stored text and attachment names pass the shared secret rules.
 const lineOf = (message: TurnPromptMessage): string => {
-  if (message.kind === 'text') return message.text ?? '';
+  if (message.kind === 'text') return redactForAgent(message.text ?? '');
   // A contact message carries its contact card line as text.
-  if (message.kind === 'contact' && message.text) return message.text;
-  if (message.kind === 'file') return message.attachmentName ? `[檔案 ${message.attachmentName}]` : '[檔案]';
+  if (message.kind === 'contact' && message.text) return redactForAgent(message.text);
+  if (message.kind === 'file') return message.attachmentName ? `[檔案 ${redactForAgent(message.attachmentName)}]` : '[檔案]';
   return MARKERS[message.kind] ?? `[${message.kind}]`;
 };
 

@@ -1,3 +1,4 @@
+import { redactForAgent } from '@line-agent/contracts';
 import type { SettledAttachmentWait } from '@line-agent/database';
 import { humanSize } from './agent-attachments.js';
 
@@ -6,7 +7,8 @@ export const FILE_DOWNLOADED_LINE = '[LINEJS: file downloaded]';
 
 const KIND_LABELS: Record<string, string> = { image: '圖片', video: '影片', audio: '語音', file: '檔案', sticker: '貼圖' };
 
-const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim().slice(0, 200);
+// The prompt goes to the Agent: the secret rules apply before the length cut.
+const oneLine = (value: string): string => redactForAgent(value).replace(/\s+/g, ' ').trim().slice(0, 200);
 
 /** "[圖片] name（size）" with the parts that are known. */
 function fileLabel(wait: SettledAttachmentWait): string {

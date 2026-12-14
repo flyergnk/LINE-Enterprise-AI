@@ -1,6 +1,6 @@
 import { mkdir, readdir, realpath, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { AGENT_ATTACHMENT_LIMITS, type AgentProvider } from '@line-agent/contracts';
+import { AGENT_ATTACHMENT_LIMITS, redactForAgent, type AgentProvider } from '@line-agent/contracts';
 import { PEER_CONTACT_JOIN, SENDER_CONTACT_JOIN, SENDER_NAME_SQL, parseLineStickerDescriptor } from '@line-agent/database';
 import { renderTurnPrompt } from './conversation/turn-prompt.js';
 import { parseAgentPromptPrefix } from './trigger-router.js';
@@ -103,13 +103,14 @@ export function formatReplyTime(value: Date | string): string {
 }
 
 function quotedBody(row: QuotedRow, limit = REPLY_TEXT_LIMIT): string {
-  const text = row.text_content ?? '';
+  const text = redactForAgent(row.text_content ?? '');
   const body = text.length === 0 ? kindLabel(row.kind) : text.length > limit ? `${text.slice(0, limit)}…` : text;
   return row.withdrawn ? `${body}（已收回）` : body;
 }
 
 const oneLine = (value: string): string => {
-  const text = value.replace(/\s+/g, ' ').trim();
+  // Content strings and attachment names go to the Agent: the secret rules apply before the length cut.
+  const text = redactForAgent(value).replace(/\s+/g, ' ').trim();
   return text.length > REPLY_DETAIL_LIMIT ? `${text.slice(0, REPLY_DETAIL_LIMIT)}…` : text;
 };
 const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? oneLine(value) : null);
@@ -121,7 +122,8 @@ function duration(ms: number): string {
 /** One detail line from the stored content and sticker data of the quoted message, or null. Nothing is downloaded. */
 export function contentDetail(row: Pick<QuotedRow, 'kind' | 'content' | 'raw'>): string | null {
   if (row.kind === 'sticker') {
-    const sticker = parseLineStickerDescriptor(row.raw);
+    // The full alt text is redacted first (oneLine), then cut.
+    const sticker = parseLineStickerDescriptor(row.raw, { fullAltText: true });
     return sticker ? `貼圖：${sticker.altText ? oneLine(sticker.altText) : '無文字'}（STKID ${sticker.stickerId}）` : null;
   }
   const content = row.content;

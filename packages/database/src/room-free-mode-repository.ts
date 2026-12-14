@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AgentProvider, ReplyConversationKey, WritableConversationKey } from '@line-agent/contracts';
+import { redactForAgent, type AgentProvider, type ReplyConversationKey, type WritableConversationKey } from '@line-agent/contracts';
 import type { Pool } from 'pg';
 import { currentRoleAccountSql } from './account-ref.js';
 import { lockAgentSession } from './agent-sessions.js';
@@ -176,7 +176,7 @@ export class RoomFreeModeRepository {
          AND m.recalled_at IS NULL
        ORDER BY m.occurred_at DESC, m.message_id DESC LIMIT $4`,
       [key.accountId, key.chatType, key.chatId, Math.max(1, Math.min(50, Math.trunc(limit)))]);
-    return result.rows.reverse().map((row) => ({ senderId: row.sender_id, senderName: row.name, text: row.text_content,
+    return result.rows.reverse().map((row) => ({ senderId: row.sender_id, senderName: row.name, text: redactForAgent(row.text_content),
       occurredAt: row.occurred_at, fromAgent: row.own }));
   }
 }

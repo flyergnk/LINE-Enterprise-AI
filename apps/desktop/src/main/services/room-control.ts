@@ -46,5 +46,13 @@ export function ownMentionBody(envelope: InboundEnvelope, ownMid: string | null)
 
 /** A text that holds an `RA-` token is reserved: it is stored redacted and never reaches the Agent. */
 export function classifyRoomControl(envelope: InboundEnvelope): RoomControlClassification {
-  return (envelope.text?.match(TOKEN_CANDIDATE) ?? []).length > 0 ? { type: 'reserved-token-candidate' } : { type: 'none' };
+  return holdsRoomToken(envelope) ? { type: 'reserved-token-candidate' } : { type: 'none' };
+}
+
+/** True when the text, an attachment name or mime type, or the raw data holds an `RA-` token. */
+function holdsRoomToken(envelope: InboundEnvelope): boolean {
+  const has = (value: string | null | undefined) => value != null && new RegExp(TOKEN_CANDIDATE.source).test(value);
+  if (has(envelope.text)) return true;
+  if (envelope.attachments.some((attachment) => has(attachment.name) || has(attachment.mimeType))) return true;
+  try { return has(JSON.stringify(envelope.raw)); } catch { return false; }
 }

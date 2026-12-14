@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { redactForAgent } from '@line-agent/contracts';
 import { memoryPrincipalId } from './agent-memory-actor.js';
 import { findSharedAdminChat } from './agent-repository.js';
 
@@ -113,7 +114,7 @@ async function readTurnItem(client: Queryable, turnId: string, at: Date, target:
     `SELECT o.final_text FROM agent_jobs j JOIN agent_outputs o ON o.job_id = j.job_id
       WHERE j.turn_id = $1 AND j.status = 'completed' AND j.folded_into IS NULL AND j.provider = $2 AND j.generation = $3
       ORDER BY j.created_at, j.queue_position`, [turnId, target.provider, target.generation])).rows;
-  return { itemId: turnId, at, userTexts: messages.flatMap((message) => message.kind === 'text' && message.text_content ? [message.text_content] : []),
+  return { itemId: turnId, at, userTexts: messages.flatMap((message) => message.kind === 'text' && message.text_content ? [redactForAgent(message.text_content)] : []),
     assistantText: replies.map((reply) => reply.final_text).join('\n') };
 }
 

@@ -1,6 +1,7 @@
 import {
   READ_MESSAGE_ATTACHMENT_TOOL_NAME,
   McpReadMessageAttachmentInputSchema,
+  redactForAgent,
   type McpReadMessageAttachmentOutput,
 } from '@line-agent/contracts';
 import { McpDomainError } from '@line-agent/database';
@@ -42,7 +43,7 @@ export async function callReadMessageAttachment(
       ...(access.settleMissingReady ? { settleMissingReady: (attachmentId: string) => access.settleMissingReady!(attachmentId) } : {}),
       ...(access.downloadById ? { downloadById: (attachmentId: string, downloadSignal?: AbortSignal) => access.downloadById!(attachmentId, downloadSignal) } : {}),
       ...(access.registerDownloadWait ? { registerDownloadWait: (jobId: string, attachmentId: string) => access.registerDownloadWait!(jobId, attachmentId) } : {}) },
-    { attachmentId: authorized.attachmentId, displayName: authorized.displayName, jobId: context.jobId, fileAccess: deps.options.jobFileAccess?.(context.jobId) ?? null }, signal);
+    { attachmentId: authorized.attachmentId, displayName: redactForAgent(authorized.displayName), jobId: context.jobId, fileAccess: deps.options.jobFileAccess?.(context.jobId) ?? null }, signal);
 }
 
 export const readMessageAttachmentHandler: InternalToolHandler = {

@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { SENDER_NAME_SQL, PEER_CONTACT_JOIN, SENDER_CONTACT_JOIN } from './name-resolution.js';
 import { captureRuleTodoSafely } from './todo-repository.js';
 import { resolveAccountRefs, toAccountRefs } from './account-ref.js';
-import { matchesScheduleForward, redactSensitiveString, scheduleForwardActions, type AgentScheduleForwardTask, type AgentScheduleSendTarget } from '@line-agent/contracts';
+import { matchesScheduleForward, redactForAgent, redactSensitiveString, scheduleForwardActions, type AgentScheduleForwardTask, type AgentScheduleSendTarget } from '@line-agent/contracts';
 
 type Queryable = Pick<PoolClient, 'query'>;
 export interface ForwardSource { accountId: string; chatType: string; chatId: string; messageId: string; attachmentOrder?:readonly string[];
@@ -94,7 +94,8 @@ export async function captureScheduleForward(client: Queryable, source: ForwardS
         AND COALESCE(m.content->>'type','')<>'unsent' AND NOT(m.raw ? 'sourceDeleted')`,
   [source.accountId,source.chatType,source.chatId,source.messageId])).rows[0];
   if (!message || !message.sender || message.sender===message.agent_mid) return 0;
-  if(originalText!==undefined) message.text=originalText??'';
+  // A forward is an output: the stored text is the original, so the secret rules apply to the text that the rule matches and sends.
+  message.text=redactForAgent(originalText!==undefined ? originalText??'' : message.text);
   const snapshot = await authority(client,source.accountId);
   if (!snapshot) return 0;
   const logicalChat = source.chatType==='direct' ? [message.own_mid,source.chatId].sort().join(':') : `${source.chatType}:${source.chatId}`;
@@ -180,7 +181,7 @@ export async function captureScheduleForward(client: Queryable, source: ForwardS
       if(index>=80) break;
     }
     for(const attachment of attachments.rows) await client.query(`INSERT INTO agent_schedule_forward_parts(work_id,part_index,kind,attachment_id,filename,state)
-      VALUES($1,$2,$3,$4,$5,'waiting')`,[workId,index++,attachment.kind==='image'?'image':'file',attachment.attachment_id,attachment.name]);
+      VALUES($1,$2,$3,$4,$5,'waiting')`,[workId,index++,attachment.kind==='image'?'image':'file',attachment.attachment_id,redactForAgent(attachment.name)]);
     if(index===0 || (!attachments.rowCount && message.kind!=='text')) await client.query(`INSERT INTO agent_schedule_forward_parts(work_id,part_index,kind,state,error_code)
       VALUES($1,$2,'unsupported','failed','unsupported_content')`,[workId,index++]);
     await client.query(`UPDATE agent_schedules SET last_fire_at=(SELECT scheduled_for FROM agent_schedule_runs WHERE run_id=$2),last_outcome='submitting' WHERE schedule_id=$1`,[rule.schedule_id,runId]);
@@ -298,13 +299,14 @@ export class ScheduleForwardRepository {
   async pendingNotifications(limit=20):Promise<ForwardNotification[]> {
     const rows=(await this.pool.query<ForwardNotification>(`SELECT w.work_id AS "workId",w.run_id AS "runId",w.schedule_id AS "scheduleId",s.title,
       w.account_id AS "accountId",w.chat_type AS "chatType",w.chat_id AS "chatId",w.message_id AS "messageId",w.source_title AS "sourceTitle",
-      w.sender_name AS "senderName",left(COALESCE(m.text_content,''),200) AS text,
+      w.sender_name AS "senderName",COALESCE(m.text_content,'') AS text,
       COALESCE((SELECT array_agg(a.kind ORDER BY a.created_at,a.attachment_id) FROM attachments a WHERE a.account_id=w.account_id
         AND a.chat_type=w.chat_type AND a.chat_id=w.chat_id AND a.message_id=w.message_id),'{}') AS "attachmentKinds",m.occurred_at AS "occurredAt"
       FROM agent_schedule_forward_work w JOIN agent_schedules s USING(schedule_id)
       JOIN messages m ON m.account_id=w.account_id AND m.chat_type=w.chat_type AND m.chat_id=w.chat_id AND m.message_id=w.message_id
       WHERE w.notify_state='pending' AND s.enabled AND s.rule_revision=w.revision ORDER BY w.created_at,w.work_id LIMIT $1`,[limit])).rows;
-    return this.keepValid(rows,(workId)=>this.markNotification(workId,'failed'));
+    // Redact the full text first, then cut to 200 characters, so a cut cannot leave a code prefix.
+    return this.keepValid(rows.map((row)=>({...row,text:Array.from(redactForAgent(row.text)).slice(0,200).join('')})),(workId)=>this.markNotification(workId,'failed'));
   }
   async markNotification(workId:string,state:'shown'|'failed'):Promise<boolean> {
     const done=(await this.pool.query("UPDATE agent_schedule_forward_work SET notify_state=$2 WHERE work_id=$1 AND notify_state='pending'",[workId,state])).rowCount===1;
@@ -404,7 +406,8 @@ export class ScheduleForwardRepository {
     const attachments=(await this.pool.query<{kind:string;name:string|null;status:string}>(`SELECT kind,name,status FROM attachments
       WHERE account_id=$1 AND chat_type=$2 AND chat_id=$3 AND message_id=$4 ORDER BY created_at,attachment_id LIMIT 20`,
       [work.accountId,work.chatType,work.chatId,work.messageId])).rows;
-    return {text:message.text,kind:message.kind,occurredAt:message.occurred_at,attachments};
+    return {text:redactForAgent(message.text),kind:message.kind,occurredAt:message.occurred_at,
+      attachments:attachments.map((item)=>({...item,name:redactForAgent(item.name)}))};
   }
   /** How many Agent jobs of this rule's mention runs wait in the queue. */
   async queuedAgentJobs(scheduleId:string):Promise<number> {

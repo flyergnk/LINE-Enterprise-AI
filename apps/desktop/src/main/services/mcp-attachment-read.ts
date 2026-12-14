@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { AGENT_ATTACHMENT_LIMITS, type McpReadMessageAttachmentOutput } from '@line-agent/contracts';
+import { AGENT_ATTACHMENT_LIMITS, redactForAgent, type McpReadMessageAttachmentOutput } from '@line-agent/contracts';
 import { ATTACHMENT_DIRECTORY, assertWithin, copyReadyFile, jobDirectory } from './agent-attachments.js';
 
 /** The attachment fields that read_message_attachment needs. */
@@ -76,7 +76,7 @@ export async function readMessageAttachmentForJob(
   signal?.throwIfAborted();
   const known = attachment;
   const unavailable = (reason: string): McpReadMessageAttachmentOutput => ({
-    attachmentId: known.attachmentId, name: input.displayName ?? known.name, kind: known.kind, mimeType: known.mimeType,
+    attachmentId: known.attachmentId, name: redactForAgent(input.displayName ?? known.name), kind: known.kind, mimeType: redactForAgent(known.mimeType),
     sizeBytes: known.sizeBytes, status: known.status, available: false, relativePath: null, absolutePath: null, reason,
   });
   // Without a run directory or a file-read grant, the Agent could not open a copy, so no copy is made.
@@ -122,7 +122,7 @@ export async function readMessageAttachmentForJob(
   } catch { return unavailable(REASONS.workspace); }
 
   const ready = (name: string, absolutePath: string): McpReadMessageAttachmentOutput => ({
-    attachmentId: known.attachmentId, name: input.displayName ?? known.name, kind: known.kind, mimeType: known.mimeType, sizeBytes: known.sizeBytes,
+    attachmentId: known.attachmentId, name: redactForAgent(input.displayName ?? known.name), kind: known.kind, mimeType: redactForAgent(known.mimeType), sizeBytes: known.sizeBytes,
     status: known.status, available: true, relativePath: `${ATTACHMENT_DIRECTORY}/${input.jobId}/${name}`, absolutePath, reason: null,
   });
   const expectedHash = known.sha256?.toLowerCase() ?? null;

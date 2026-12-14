@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { redactForAgent } from '@line-agent/contracts';
 import { isCurrentRoleAccount } from './account-ref.js';
 import { CONVERSATION_TITLE_SQL } from './name-resolution.js';
 
@@ -201,7 +202,7 @@ export class ExternalSessionRepository {
        WHERE s.closed_at IS NULL AND s.last_seen_at > clock_timestamp() - make_interval(hours => $1)
        ORDER BY s.last_seen_at DESC, s.seq DESC
        LIMIT $2`, [windowHours, WAITING_SESSION_LIST_MAX]);
-    return result.rows.map((row) => ({ seq: row.seq, label: row.label, lastText: row.text_content })).sort((a, b) => a.seq - b.seq);
+    return result.rows.map((row) => ({ seq: row.seq, label: row.label, lastText: redactForAgent(row.text_content) })).sort((a, b) => a.seq - b.seq);
   }
 
   /**
@@ -221,7 +222,7 @@ export class ExternalSessionRepository {
        ORDER BY m.occurred_at DESC, j.queue_position DESC
        LIMIT 1`, [jobId]);
     const row = result.rows[0];
-    return row ? { accountId: row.account_id, messageId: row.message_id, text: row.text, attachmentIds: row.attachment_ids } : null;
+    return row ? { accountId: row.account_id, messageId: row.message_id, text: redactForAgent(row.text), attachmentIds: row.attachment_ids } : null;
   }
 
   /**
@@ -298,7 +299,7 @@ export class ExternalSessionRepository {
       `SELECT a.attachment_id, a.kind, COALESCE(NULLIF(BTRIM(a.name), ''), CASE a.kind
          WHEN 'image' THEN '圖片' WHEN 'video' THEN '影片' WHEN 'audio' THEN '語音' ELSE '檔案' END) AS name
        FROM attachments a WHERE a.attachment_id = ANY($1::uuid[])`, [ids]);
-    const byId = new Map(result.rows.map((row) => [row.attachment_id, { attachmentId: row.attachment_id, kind: row.kind, name: row.name }]));
+    const byId = new Map(result.rows.map((row) => [row.attachment_id, { attachmentId: row.attachment_id, kind: row.kind, name: redactForAgent(row.name) }]));
     return ids.flatMap((id) => byId.get(id.toLowerCase()) ?? []);
   }
 

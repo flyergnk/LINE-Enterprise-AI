@@ -7,7 +7,7 @@ import { ArchiveInboundEnvelopeSchema, SQUARE_BATCH_MAX_ENVELOPES, type ArchiveI
 import type { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
 import { parseLineStickerDescriptor, type StickerDescriptor } from './sticker-descriptor.js';
 import { CONVERSATION_TITLE_SQL, MEMBER_NAME_SQL, NAME_RESOLUTION_GROUP_COLUMNS, nameFragments, ownMessageSql, PEER_CONTACT_JOIN, SENDER_CONTACT_JOIN, SENDER_NAME_SQL, upsertLineContacts, type LineContactInput } from './name-resolution.js';
-import { NativeSourceEnvelopeSchema, type NativeSourceEnvelope, type ContactRelation } from '@line-agent/contracts';
+import { NativeSourceEnvelopeSchema, redactForAgent, type NativeSourceEnvelope, type ContactRelation } from '@line-agent/contracts';
 import { contactRelationOfNativeStatus, nativeStatusOfContactRelation } from './contact-relation.js';
 import { ATTACHMENT_BLOCK_REASONS, isAttachmentBlockReason, type AttachmentBlockReason } from '@line-agent/contracts';
 import { bridgeLiveMessage, liveChatEventMids, messageEditMarkerFromRaw, postNotificationSubtypeFromRaw } from './content-bridge/index.js';
@@ -1163,9 +1163,10 @@ export class MessageRepository {
       [accountId, [...messageIds]]);
     return result.rows.map((row) => {
       const contact = row.kind === 'contact' ? parseStoredContact(row.content, row.raw) : null;
+      // The Turn contents go to the Agent prompt and to the task rules match: the secret rules apply here.
       return { messageId: row.message_id, chatId: row.chat_id, senderId: row.sender_id, kind: row.kind,
-        text: contact ? formatContactCardBlock([contact]) : row.text, storedText: row.text,
-        replyToMessageId: row.reply_to_message_id, mentionIds: row.mention_ids ?? [], attachmentName: row.attachment_name };
+        text: redactForAgent(contact ? formatContactCardBlock([contact]) : row.text), storedText: redactForAgent(row.text),
+        replyToMessageId: row.reply_to_message_id, mentionIds: row.mention_ids ?? [], attachmentName: redactForAgent(row.attachment_name) };
     });
   }
 
@@ -2941,7 +2942,7 @@ export class MessageRepository {
       [input.accountId, input.chatType, input.chatId, input.excludeMessageId, input.beforeOccurredAt,
         Math.max(1, Math.min(60, Math.trunc(input.windowMinutes ?? 10))), Math.max(1, Math.min(50, Math.trunc(input.limit ?? 8)))]);
     return result.rows.reverse().map((row) => ({ messageId: row.message_id, senderId: row.sender_id, senderDisplayName: row.sender.trim(),
-      kind: row.kind, text: row.text_content, occurredAt: row.occurred_at.toISOString() }));
+      kind: row.kind, text: redactForAgent(row.text_content), occurredAt: row.occurred_at.toISOString() }));
   }
 
   /** Display name (nickname, then display name) of each given contact MID; an unknown or unnamed MID is absent from the map. */
@@ -3317,15 +3318,16 @@ export class MessageRepository {
       senderName: row.sender_name,
       direction: row.direction,
       kind: row.kind,
-      text: row.text_content,
+      // MCP record: an output for the Agent, so the verification code and room token rules apply.
+      text: redactForAgent(row.text_content),
       recalled: row.recalled,
       recalledAt: row.recalled && row.recalled_at ? row.recalled_at.toISOString() : null,
       occurredAt: row.occurred_at.toISOString(),
       attachments: (row.attachments ?? []).map((att) => ({
         attachmentId: att.attachmentId,
         kind: att.kind,
-        name: att.name ?? null,
-        mimeType: att.mimeType ?? null,
+        name: redactForAgent(att.name),
+        mimeType: redactForAgent(att.mimeType),
         sizeBytes: att.sizeBytes === null || att.sizeBytes === undefined ? null : Number(att.sizeBytes),
         status: att.status,
       })),

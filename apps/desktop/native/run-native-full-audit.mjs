@@ -21,7 +21,7 @@ const decryptCode = await new Promise((resolve, reject) => {
 });
 if (decryptCode !== 0) throw new Error('bootstrap_unprotect_failed');
 let databaseUrl = Buffer.from(Buffer.concat(decryptedParts).toString('utf8').trim(), 'base64').toString('utf8');
-const require = createRequire('D:/LINEJS/node_modules/.audit-native-full-data-audit.cjs');
+const require = createRequire(new URL('../../../node_modules/.audit-native-full-data-audit.cjs', import.meta.url));
 const { Client } = require('pg');
 const client = new Client({ connectionString: databaseUrl, connectionTimeoutMillis: 10_000, application_name: 'linejs-native-full-data-audit' });
 let ownMid;

@@ -9,7 +9,11 @@ import { fileURLToPath } from 'node:url';
 
 const scriptDirectory = fileURLToPath(new URL('.', import.meta.url));
 const repositoryRoot = resolve(scriptDirectory, '..');
-const evidencePath = resolve(repositoryRoot, 'artifacts/verification/friend-whitelist-p0.md');
+// Evidence lives in the project data folder docs/artifacts, next to main/ (one constant for the folder).
+const evidenceDirectory = resolve(repositoryRoot, '..', 'docs', 'artifacts', 'verification');
+const evidencePath = resolve(evidenceDirectory, 'friend-whitelist-p0.md');
+// The same file as `git status --porcelain` prints it: relative to the git root (the folder above main/).
+const evidenceGitPath = 'docs/artifacts/verification/friend-whitelist-p0.md';
 
 export const DEFAULT_LIMITS = Object.freeze({
   idleSoakMs: 600_000,
@@ -434,7 +438,7 @@ async function gitRevision() {
   const { execFileSync } = await import('node:child_process');
   const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repositoryRoot, encoding: 'utf8' }).trim();
   const status = execFileSync('git', ['status', '--porcelain'], { cwd: repositoryRoot, encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
-  const isEvidencePath = (line) => line.slice(3).replaceAll('\\', '/') === 'artifacts/verification/friend-whitelist-p0.md';
+  const isEvidencePath = (line) => line.slice(3).replaceAll('\\', '/') === evidenceGitPath;
   return { revision, workingTreeDirty: status.some((line) => !isEvidencePath(line)), evidenceFileDirty: status.some(isEvidencePath) };
 }
 
@@ -457,7 +461,7 @@ async function sourceFingerprint() {
 }
 
 async function persistEvidence(result) {
-  await mkdir(resolve(repositoryRoot, 'artifacts/verification'), { recursive: true });
+  await mkdir(evidenceDirectory, { recursive: true });
   let prior = [];
   try {
     const existing = await readFile(evidencePath, 'utf8');

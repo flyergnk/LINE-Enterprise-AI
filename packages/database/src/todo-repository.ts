@@ -1,4 +1,4 @@
-import { TODO_LIST_MAX, TODO_RETENTION_DAYS, TODO_TEXT_MAX, TodoJudgeSettingsSchema, parseTodoJudgeSettings, type TodoJudgeSettings, type Todo, type TodoChat, type TodoChatType, type TodoListFilter, type TodoPage, type TodoSettableStatus, type TodoSource, type TodoStatus } from '@line-agent/contracts';
+import { TODO_LIST_MAX, TODO_RETENTION_DAYS, TODO_TEXT_MAX, cutKeepingSecretsWhole, redactForAgent, TodoJudgeSettingsSchema, parseTodoJudgeSettings, type TodoJudgeSettings, type Todo, type TodoChat, type TodoChatType, type TodoListFilter, type TodoPage, type TodoSettableStatus, type TodoSource, type TodoStatus } from '@line-agent/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { activeAccountRef } from './account-ref.js';
 import { CONVERSATION_TITLE_SQL, PEER_CONTACT_JOIN, SENDER_CONTACT_JOIN, SENDER_NAME_SQL } from './name-resolution.js';
@@ -61,9 +61,15 @@ const MERGE_WINDOW_HOURS = 24;
 
 /** At most TODO_TEXT_MAX characters (code points, like the database check). A text without characters gets a label of the message kind. */
 export function todoText(text: string | null | undefined, kind?: string | null): string {
+  // The to-do row keeps the original text (the user's list shows it in full); Agent outputs apply redactForAgent.
   const trimmed = (text ?? '').trim();
   if (trimmed === '') return kind && kind !== 'text' ? `[${kind}]` : '[...]';
-  return Array.from(trimmed).slice(0, TODO_TEXT_MAX).join('');
+  // Code points like the database check; the cut keeps a verification code or room token whole (a partial code is never stored).
+  const points = Array.from(trimmed);
+  if (points.length <= TODO_TEXT_MAX) return trimmed;
+  const head = points.slice(0, TODO_TEXT_MAX).join('');
+  const kept = cutKeepingSecretsWhole(trimmed, head.length);
+  return kept.trim() === '' ? '[...]' : kept;
 }
 
 export interface InsertTodoInput {
@@ -213,7 +219,7 @@ export class TodoRepository {
    * The messages of each group: the todo of the group first or by time with the todos that merged into it. The message text comes from the
    * message row (the text of the group todo is the summary); a todo without a message row keeps its own text.
    */
-  private async groupMessages(groupIds: readonly string[]): Promise<Map<string, GroupMessage[]>> {
+  private async groupMessages(groupIds: readonly string[], forAgent = false): Promise<Map<string, GroupMessage[]>> {
     const result = new Map<string, GroupMessage[]>();
     if (groupIds.length === 0) return result;
     const rows = (await this.pool.query<{ group_id: string; todo_id: string; source_message_id: string | null; sender_id: string | null; sender_name: string | null;
@@ -227,7 +233,9 @@ export class TodoRepository {
     for (const row of rows) {
       const list = result.get(row.group_id) ?? [];
       list.push({ groupId: row.group_id, todoId: row.todo_id, sourceMessageId: row.source_message_id, senderId: row.sender_id, senderName: row.sender_name,
-        text: row.occurred_at ? todoText(row.message_text, row.message_kind) : row.todo_text, occurredAt: row.occurred_at ?? row.created_at });
+        // For an Agent output the text is redacted first, then cut, so a cut cannot leave a code prefix.
+        text: row.occurred_at ? todoText(forAgent ? redactForAgent(row.message_text) : row.message_text, row.message_kind)
+          : forAgent ? redactForAgent(row.todo_text) : row.todo_text, occurredAt: row.occurred_at ?? row.created_at });
       result.set(row.group_id, list);
     }
     return result;
@@ -390,7 +398,7 @@ export class TodoRepository {
          WHERE m.account_id = $1 AND m.chat_type = $2 AND m.chat_id = $3 AND ${where}
            AND COALESCE(m.content->>'type', '') <> 'unsent' AND NOT (m.raw ? 'sourceDeleted') ${tail}`, [accountId, chatType, chatId, ...values])).rows.map((row) => ({
         messageId: row.message_id, replyTo: row.reply_to, senderId: row.sender_id, senderName: row.sender_name,
-        text: todoText(row.text, row.kind), occurredAt: row.occurred_at }));
+        text: todoText(redactForAgent(row.text), row.kind), occurredAt: row.occurred_at }));
     const candidate = (await select('m.message_id = $4', [sourceMessageId], 'LIMIT 1'))[0];
     if (!candidate) return null;
     const quoted = candidate.replyTo ? (await select('m.message_id = $4', [candidate.replyTo], 'LIMIT 1'))[0] ?? null : null;
@@ -424,11 +432,11 @@ export class TodoRepository {
        ORDER BY created_at DESC, todo_id DESC LIMIT 1`,
       [todoId, MERGE_SOURCES, candidate.chat_type, candidate.chat_id, candidate.sender_id, MERGE_WINDOW_HOURS])).rows[0];
     if (!existing) return null;
-    const messages = await this.groupMessages([existing.todo_id, todoId]);
+    const messages = await this.groupMessages([existing.todo_id, todoId], true);
     const own = messages.get(todoId)?.[0];
     const group = messages.get(existing.todo_id);
     if (!own || !group || group.length === 0) return null;
-    const toJudge = ({ senderId, senderName, text, occurredAt }: GroupMessage): TodoJudgeMessage => ({ senderId, senderName, text, occurredAt });
+    const toJudge = ({ senderId, senderName, text, occurredAt }: GroupMessage): TodoJudgeMessage => ({ senderId, senderName, text: redactForAgent(text), occurredAt });
     return { existingTodoId: existing.todo_id, existing: group.map(toJudge), candidate: toJudge(own) };
   }
 

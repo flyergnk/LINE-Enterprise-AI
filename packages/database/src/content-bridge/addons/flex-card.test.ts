@@ -21,78 +21,71 @@ function projections(flex: unknown, altText = '配送通知') {
   ]);
 }
 
-describe('Flex notice add-on', () => {
-  it('projects only safe lines and emphasis across both sources and variants', () => {
+const box = (...contents: unknown[]) => ({ type: 'box', layout: 'vertical', contents });
+
+describe('Flex card projection', () => {
+  it('projects text and emphasis across both sources and variants without URLs', () => {
     for (const result of projections(bubble('包裹已送達門市'))) {
-      expect(result?.version).toBe(3);
+      expect(result?.version).toBe(4);
       expect(MessageContentSchema.parse(result?.content)).toMatchObject({
         type: 'rich', altText: '配送通知', cards: [[{ text: '寄送進度', bold: true }, { text: '包裹已送達門市', bold: false }]],
       });
       expect(JSON.stringify(result)).not.toContain('example.org');
     }
   });
-  it('orders ordinary notice sections and joins styled text spans before validation', () => {
-    const box = (...contents: unknown[]) => ({ type: 'box', layout: 'vertical', contents });
+  it('reads header, hero, body and footer in order and joins span text', () => {
     const card = {
-      type: 'bubble', hero: box({ type: 'text', text: '寄送狀態' }),
+      type: 'bubble', footer: box({ type: 'text', text: '請於營業時間取貨' }),
       body: box({ type: 'text', contents: [{ type: 'span', text: '包裹' }, { type: 'span', text: '已到店' }] }),
-      footer: box({ type: 'text', text: '請於營業時間取貨' }),
+      hero: box({ type: 'text', text: '寄送狀態' }), header: box({ type: 'text', text: '標題' }),
     };
     for (const result of projections(card)) {
-      expect(result?.content).toMatchObject({ cards: [[{ text: '寄送狀態' }, { text: '包裹已到店' }, { text: '請於營業時間取貨' }]] });
+      expect(result?.content).toMatchObject({ cards: [[{ text: '標題' }, { text: '寄送狀態' }, { text: '包裹已到店' }, { text: '請於營業時間取貨' }]] });
     }
-    const unsafe = box({ type: 'text', contents: [{ type: 'span', text: '登' }, { type: 'span', text: '入' }] });
-    expect(projectFlexCards('配送通知', { ...card, footer: unsafe })).toEqual({});
-    expect(projectFlexCards('配送通知', { ...card, body: box({ type: 'text',
-      contents: Array(130).fill({ type: 'span', text: '卡' }) }) })).toEqual({});
+  });
+  it('keeps every kind of text without content filtering', () => {
+    for (const text of ['登入驗證碼 123456', 'LINE Pay 已付款 NT$1,280', 'LW-ABCDEFGH', 'https://example.org', '銀行帳號 0123456789', 'ABCDEFG', '一二三四']) {
+      for (const result of projections(bubble(text), 'Unknown heading')) {
+        expect(result?.content).toMatchObject({ cards: [[{}, { text }]] });
+      }
+    }
   });
   it('preserves bubble order in a JSON carousel', () => {
     for (const result of projections(JSON.stringify({ type: 'carousel', contents: [bubble('已出貨'), bubble('運送中')] }))) {
       expect(result?.content).toMatchObject({ cards: [[{}, { text: '已出貨' }], [{}, { text: '運送中' }]] });
     }
   });
-  it('supports ordinary notice headings, delivery dates, times, amounts and quantities', () => {
-    for (const text of ['預計到貨：2026/12/25 18:30', '取貨時間09:15', '合計 NT$1,280', '120 元', '數量：3 件']) {
-      for (const result of projections(bubble(text), '您訂購的包裹即將送達')) {
-        expect(result?.content).toMatchObject({ cards: [[{}, { text }]] });
-      }
-    }
+  it('skips unknown node types and keeps the readable text', () => {
+    const card = { type: 'bubble', body: box({ type: 'mystery', text: 'x' }, { type: 'text', text: '保留' }, 7, null,
+      { type: 'image', url: 'https://example.org/a.png' }) };
+    expect(projectFlexCards(card)).toEqual({ cards: [[{ text: '保留', bold: false }]] });
+    expect(projectFlexCards({ type: 'carousel', contents: [{ type: 'other' }, bubble('可讀')] }))
+      .toMatchObject({ cards: [[{}, { text: '可讀' }]] });
   });
-  it('projects the exact LINE two-step authentication notification text', () => {
-    const card = {
-      type: 'bubble',
-      header: { type: 'box', layout: 'vertical', contents: [{ type: 'text', text: '2段階認証番号' }] },
-      body: { type: 'box', layout: 'vertical', contents: [{ type: 'text', text: '123456' }] },
-    };
-    for (const result of projections(card, '2段階認証番号')) {
-      expect(MessageContentSchema.parse(result?.content)).toMatchObject({
-        altText: '2段階認証番号',
-        cards: [[{ text: '2段階認証番号', bold: false }, { text: '123456', bold: false }]],
-      });
-    }
-  });
-  it('rejects restricted terms and number words split between bubbles', () => {
-    for (const fragments of [['驗', '證'], ['一', '二'], ['Ｌｏｇ', 'ｉｎ']]) {
-      const contents = fragments.map((text) => ({ type: 'bubble', body: bubble(text).body }));
-      for (const result of projections({ type: 'carousel', contents })) expect(result?.content).not.toHaveProperty('cards');
-    }
+  it('truncates at the limits and keeps what was read', () => {
+    const many = box(...Array.from({ length: 50 }, (_, i) => ({ type: 'text', text: `行${i}` })));
+    const lines = (projectFlexCards({ type: 'bubble', body: many }) as { cards: unknown[][] }).cards[0]!;
+    expect(lines).toHaveLength(40);
+    expect(lines[39]).toEqual({ text: '行39', bold: false });
+    const long = projectFlexCards({ type: 'bubble', body: box({ type: 'text', text: '長'.repeat(1500) }) }) as { cards: { text: string }[][] };
+    expect(long.cards[0]![0]!.text).toHaveLength(1000);
+    const bubbles = projectFlexCards({ type: 'carousel', contents: Array.from({ length: 8 }, () => bubble('卡')) }) as { cards: unknown[] };
+    expect(bubbles.cards).toHaveLength(6);
+    let deep: unknown = { type: 'text', text: '太深' };
+    for (let i = 0; i < 12; i++) deep = box(deep);
+    expect(projectFlexCards({ type: 'bubble', header: box({ type: 'text', text: '淺' }), body: deep }))
+      .toEqual({ cards: [[{ text: '淺', bold: false }]] });
   });
   it('bounds serialized data by UTF-8 bytes before parsing', () => {
     const parse = vi.spyOn(JSON, 'parse');
     try {
-      const projected = projectFlexCards('配送通知', '訂'.repeat(6000));
+      const projected = projectFlexCards('訂'.repeat(100_000));
       expect(parse).not.toHaveBeenCalled();
       expect(projected).toEqual({});
     } finally { parse.mockRestore(); }
   });
-  it('retains the summary alone for unknown or sensitive headings and unsupported data', () => {
-    for (const heading of ['Account recovery', '登入通知', '訂單驗證', 'Order Ｌｏｇｉｎ', 'Unknown']) {
-      for (const result of projections(bubble('已出貨'), heading)) expect(result?.content).not.toHaveProperty('cards');
-    }
-    for (const invalid of [null, '{bad', { type: 'unknown' }, bubble('請重新登入'), bubble('超商 １２３'),
-      bubble('Ｖｅｒｉｆｉｃａｔｉｏｎ'), bubble('一、二、三、四'), bubble('壹 貳 參'), bubble('123456 元'),
-      bubble('ABC123'), bubble('091500'), bubble('LW-ABCDEFGH'), bubble('RA-example'),
-      bubble('https://example.org'), bubble('A'.repeat(300)), { type: 'carousel', contents: Array(7).fill(bubble('已出貨')) }]) {
+  it('retains the summary alone for invalid JSON or data without text', () => {
+    for (const invalid of [null, '{bad', { type: 'unknown' }, { type: 'bubble', body: box({ type: 'text', text: '  ' }) }]) {
       for (const result of projections(invalid)) expect(result?.content).not.toHaveProperty('cards');
     }
   });

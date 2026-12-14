@@ -12,6 +12,7 @@ import {
   ChatTypeSchema,
   agentTaskAskText,
   nextFireAfter,
+  redactForAgent,
   type AgentProvider,
   type AgentScheduleRecurrence,
   type AgentTaskAsk,
@@ -932,7 +933,7 @@ export class AgentTaskRepository {
       [refs.map((ref) => ref.accountId), refs.map((ref) => ref.chatType), refs.map((ref) => ref.chatId), refs.map((ref) => ref.messageId)]);
     for (const row of result.rows) {
       found.set(taskMessageKey({ accountId: row.account_id, chatType: row.chat_type, chatId: row.chat_id, messageId: row.message_id }),
-        { text: row.text, senderId: row.sender_id, senderName: row.sender_name || row.sender_id, chatTitle: row.title, occurredAt: row.occurred_at, gone: row.gone });
+        { text: redactForAgent(row.text), senderId: row.sender_id, senderName: row.sender_name || row.sender_id, chatTitle: row.title, occurredAt: row.occurred_at, gone: row.gone });
     }
     return found;
   }
@@ -1160,7 +1161,7 @@ export class AgentTaskRepository {
          AND COALESCE(m.content->>'type', '') <> 'unsent' AND NOT (m.raw ? 'sourceDeleted') AND COALESCE(m.text_content, '') <> ''
        ORDER BY m.occurred_at DESC, m.message_id DESC LIMIT $6`,
       [input.accountId, input.chatType, input.chatId, input.before, input.messageId ?? null, Math.min(Math.max(Math.trunc(input.limit), 1), 50)])).rows;
-    const view = (row: { text: string; at: Date; sender_name: string | null; is_agent: boolean }) => ({ at: row.at, senderName: row.sender_name ?? '', isAgent: row.is_agent, text: row.text });
+    const view = (row: { text: string; at: Date; sender_name: string | null; is_agent: boolean }) => ({ at: row.at, senderName: row.sender_name ?? '', isAgent: row.is_agent, text: redactForAgent(row.text) });
     return { chatTitle: head?.title ?? '', senderName: head?.sender_name ?? '', quoted: quoted ? view(quoted) : null, recent: recent.reverse().map(view) };
   }
 

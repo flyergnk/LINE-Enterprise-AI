@@ -4,14 +4,13 @@ import type { InboundEnvelope } from '@line-agent/contracts';
 import { AccountRepository, ExternalMonitorRepository } from '@line-agent/database';
 import { createTestDatabase } from '../../../../../packages/database/src/test-database.js';
 import { sanitizeInbound } from './sensitive-message-sanitizer.js';
-import { sanitizeRoomControlEnvelope } from './room-control.js';
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 
-/** The live path stores what line-service hands to ingest: room-control then verification-code sanitizing. */
+/** The live path stores what line-service hands to ingest: the `stored` envelope, which keeps the original text. */
 function liveStored(envelope: InboundEnvelope) {
-  const safe = sanitizeInbound(sanitizeRoomControlEnvelope(envelope), { ownMid: 'u-self' }).envelope;
-  return { kind: safe.kind, text: safe.text, mentionRanges: safe.mentionRanges };
+  const stored = sanitizeInbound(envelope, { ownMid: 'u-self' }).stored;
+  return { kind: stored.kind, text: stored.text, mentionRanges: stored.mentionRanges };
 }
 
 database('live and native writers store the same message text', () => {
@@ -69,10 +68,13 @@ database('live and native writers store the same message text', () => {
     const stored = (await pool.query<{ kind: string; text_content: string | null; mention_ranges: unknown }>(
       'SELECT kind,text_content,mention_ranges FROM messages WHERE account_id=$1 AND message_id=$2', [accountId, id])).rows[0]!;
     expect(stored).toEqual({ kind: live.kind, text_content: live.text, mention_ranges: live.mentionRanges });
-    for (const secret of ['LW-ABCDEFGH', 'RA-a1b2_c3-d4', 'RA-tok-1']) expect(stored.text_content ?? '').not.toContain(secret);
+    // The original text is stored: a secret in the input is in the stored text.
+    for (const secret of ['LW-ABCDEFGH', 'RA-a1b2_c3-d4', 'RA-tok-1']) {
+      if (kind === 'text' && text?.includes(secret)) expect(stored.text_content).toContain(secret);
+    }
   });
 
-  it('redacts attachment name and mime type identically in both writers', async () => {
+  it('stores attachment name and mime type unchanged in both writers', async () => {
     const id = 'parity-attachment-file';
     const attachment = { id: 'parity-att-1', kind: 'file' as const, name: 'LW-ABCDEFGH RA-tok.pdf', mimeType: 'application/RA-x', sizeBytes: 5 };
     const envelope: InboundEnvelope = {
@@ -80,7 +82,7 @@ database('live and native writers store the same message text', () => {
       mentionIds: [], mentionRanges: [], replyToMessageId: null, ingestion: { source: 'history', cursor: null },
       occurredAt: '2026-10-20T00:00:00.000Z', attachments: [attachment], raw: {},
     };
-    const live = sanitizeInbound(sanitizeRoomControlEnvelope(envelope), { ownMid: 'u-self' }).envelope.attachments[0]!;
+    const live = sanitizeInbound(envelope, { ownMid: 'u-self' }).stored.attachments[0]!;
     const next = { accountId, sourceId: source.sourceId, generation: source.generation, expectedModeRevision: source.modeRevision,
       expectedCheckpoint: checkpoint, batchId: `batch-${id}`, cursor: { rowid: id }, observations: [{
         observationId: id, canonicalMessageId: id, nativeMessageId: id, chatType: 'group' as const, chatId: 'parity-chat',
@@ -91,6 +93,6 @@ database('live and native writers store the same message text', () => {
     const stored = (await pool.query<{ name: string | null; mime_type: string | null }>(
       'SELECT name,mime_type FROM attachments WHERE account_id=$1 AND message_id=$2', [accountId, id])).rows[0]!;
     expect(stored).toEqual({ name: live.name, mime_type: live.mimeType });
-    for (const secret of ['LW-ABCDEFGH', 'RA-tok', 'RA-x']) expect(JSON.stringify(stored)).not.toContain(secret);
+    expect(stored).toEqual({ name: attachment.name, mime_type: attachment.mimeType });
   });
 });

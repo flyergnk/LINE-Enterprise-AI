@@ -6,11 +6,15 @@ import type { MessageContent } from './line.js';
  * (the live LINE path and the official-database native path), so readers never
  * branch on the source:
  *
- * - Secret substrings are replaced in place (never the whole message):
- *   `LW-XXXXXXXX` friend-invitation codes -> `[REDACTED_VERIFICATION_CODE]`,
- *   `RA-...` room-activation tokens -> `[REDACTED]`. Mention ranges are
- *   recomputed against the redacted text; a range that overlaps a replaced span
- *   is dropped.
+ * - Writers store the original text, `raw`, `content` and attachment names. They
+ *   replace nothing: the user sees their own messages in full.
+ * - Secret substrings are replaced only in an output for the Agent (MCP, Agent
+ *   prompts, schedule summaries, forwards, memory, `/log`), in place and never the
+ *   whole message, with `redactForAgent` (or `redactSensitiveText` when mention
+ *   ranges must follow): `LW-XXXXXXXX` friend-invitation codes ->
+ *   `[REDACTED_VERIFICATION_CODE]`, `RA-...` room-activation tokens -> `[REDACTED]`.
+ *   Mention ranges are recomputed against the redacted text; a range that overlaps
+ *   a replaced span is dropped.
  * - Only `text` messages carry a text body. Image, video, audio, file, sticker and
  *   contact messages store `text_content = NULL`; their payload lives in the
  *   attachment, sticker or contact descriptors.
@@ -70,6 +74,46 @@ export function redactSensitiveString(value: string): string {
   return redactSensitiveText(value).text;
 }
 
+/**
+ * The shared STORAGE-side cut of user text (message text, names, titles) that can later reach the Agent. The cut is at `max` UTF-16 units,
+ * but when a verification code or room token crosses the cut point, the cut moves before the start of that match: a partial code is never stored.
+ * (An output-side cut redacts first, then cuts.)
+ */
+export function cutKeepingSecretsWhole(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let cut = max;
+  for (const pattern of [VERIFICATION_CODE, ROOM_TOKEN]) {
+    for (const match of text.matchAll(new RegExp(pattern.source, 'g'))) {
+      const start = match.index ?? 0;
+      if (start >= max) break;
+      if (start + match[0].length > max) cut = Math.min(cut, start);
+    }
+  }
+  const last = cut > 0 ? text.charCodeAt(cut - 1) : 0;
+  // Never end on a lone high surrogate.
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return text.slice(0, cut);
+}
+
+/**
+ * The detection of the central inbound gate: true when any value (text, attachment names, mime types, raw or native payloads, nested
+ * objects) holds a verification code or a room token. A message that holds one starts no job, task or fixed reply.
+ */
+export function holdsSecret(...values: readonly unknown[]): boolean {
+  let serialized: string;
+  try { serialized = JSON.stringify(values); } catch { return false; }
+  return serialized !== undefined && redactSensitiveText(serialized).redacted;
+}
+
+/** The one function that every output for the Agent applies to stored message text, attachment names and content strings. */
+export function redactForAgent(value: string): string;
+export function redactForAgent(value: string | null): string | null;
+export function redactForAgent(value: string | null | undefined): string | null;
+export function redactForAgent(value: string | null | undefined): string | null {
+  return value === null || value === undefined ? null : redactSensitiveText(value).text;
+}
+
+/** The strings of a stored `MessageContent` that an Agent output shows, with the secret rules applied. */
 export function redactMessageContent(content: MessageContent): MessageContent {
   switch (content.type) {
     case 'unsent': return content;

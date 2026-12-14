@@ -1,14 +1,19 @@
-import { VERIFICATION_CODE_MARKER, redactVerificationCodes, storedTextForKind, type InboundEnvelope } from '@line-agent/contracts';
+import { VERIFICATION_CODE_MARKER, holdsSecret, redactForAgent, redactVerificationCodes, storedTextForKind, type InboundEnvelope } from '@line-agent/contracts';
 
-// Detection only; storage redaction (in-place replacement, recomputed mention ranges, text per kind)
-// is the shared contract in @line-agent/contracts redaction.ts, also used by the native writer.
+// Detection, plus the in-memory safe copy that routing and callbacks use. Storage keeps the original text (the shared
+// contract in @line-agent/contracts redaction.ts): `stored` is what the writers persist, `envelope` is never persisted.
 const CODE_PATTERN = /LW-[A-HJ-NP-Z2-9]{8}/g;
 const REDACTED = VERIFICATION_CODE_MARKER;
 
 export type SanitizedIngress = Readonly<{
+  /** The safe copy for routing and callbacks (codes replaced). Not for storage. */
   envelope: InboundEnvelope;
+  /** The envelope to persist: the original text, raw and attachment names (text only for kind text). */
+  stored: InboundEnvelope;
   forwardText: string | null;
   sensitive: boolean;
+  /** The central gate decision: a verification code or a room token in the text, attachment names, mime types, contact name or raw data. */
+  holdsSecret: boolean;
   secretCandidate: Readonly<{ code: string; exact: boolean }> | null;
 }>;
 
@@ -89,5 +94,10 @@ export function sanitizeInbound(
       attachments,
       raw: redactRaw(envelope.raw, new WeakMap()) as InboundEnvelope['raw'],
     };
-  return { envelope: sanitized, forwardText:redacted?.text??null,sensitive: containsCode || isContact, secretCandidate };
+  const storedText = storedTextForKind(envelope.kind, envelope.text);
+  const stored: InboundEnvelope = isContact
+    ? { ...envelope, text: storedText, mentionIds: [], mentionRanges: [] }
+    : { ...envelope, text: storedText, mentionRanges: storedText === null ? [] : envelope.mentionRanges };
+  return { envelope: sanitized, stored, forwardText: redactForAgent(envelope.text), sensitive: containsCode || isContact,
+    holdsSecret: containsCode || holdsSecret(envelope.text, envelope.raw, envelope.attachments.map((item) => [item.name, item.mimeType]), envelope.contact?.displayName), secretCandidate };
 }

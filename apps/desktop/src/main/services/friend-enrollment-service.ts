@@ -171,11 +171,16 @@ export class FriendEnrollmentService {
     return this.isGroupAdminOf(context.accountId, context.originChatType, context.originChatId, context.adminSenderId);
   }
 
-  async classify(envelope: InboundEnvelope, candidate: SecretCandidate, ownMid: string | null = null): Promise<boolean> {
+  /**
+   * `holdsSecret` is the central decision of the inbound gate: the message holds a verification code or a room token.
+   * Such a message only reaches the code candidate below (the one exception of the gate); no command, selection or contact step runs.
+   */
+  async classify(envelope: InboundEnvelope, candidate: SecretCandidate, ownMid: string | null = null, holdsSecret = false): Promise<boolean> {
     // Add friend is Talk only: a community member MID (p...) is not a LINE user MID.
     if (envelope.chatType === 'community' || envelope.chatType === 'thread') return false;
     if (envelope.ingestion.source !== 'live' || envelope.senderId === ownMid) return false;
     if (candidate && CODE_PATTERN.test(candidate.code)) return true;
+    if (holdsSecret) return false;
     const primary = envelope.chatType === 'direct'
       ? await this.deps.admins.isPrimaryAdministrator(envelope.accountId, envelope.chatId, envelope.senderId)
       : await this.deps.admins.isPrimaryUser(envelope.accountId, envelope.senderId);
@@ -188,10 +193,19 @@ export class FriendEnrollmentService {
   }
 
   async handle(envelope: InboundEnvelope, candidate: SecretCandidate, ownMid: string | null = null,
-    capturedBinding?: WorkerBinding & { mode: 'ACTIVE_CONTROL' | 'MONITOR_ONLY' | 'PAUSED' }): Promise<boolean> {
+    capturedBinding?: WorkerBinding & { mode: 'ACTIVE_CONTROL' | 'MONITOR_ONLY' | 'PAUSED' }, holdsSecret = false): Promise<boolean> {
     // Add friend is Talk only (see classify).
     if (envelope.chatType === 'community' || envelope.chatType === 'thread') return false;
     if (envelope.ingestion.source === 'live' && !await this.canWriteLine(envelope.accountId)) return false;
+    // Central gate: a message that holds a secret only consumes an exact code candidate; no command, selection or contact step, no fixed reply.
+    if (holdsSecret) {
+      if (envelope.kind !== 'text' || envelope.ingestion.source !== 'live' || envelope.senderId === ownMid) return false;
+      if (candidate && CODE_PATTERN.test(candidate.code)) {
+        if (candidate.exact) await this.consume(envelope, candidate, ownMid);
+        return true;
+      }
+      return false;
+    }
     if (envelope.kind === 'contact') {
       if (envelope.ingestion.source === 'live' && envelope.chatType === 'direct' && envelope.contact
         && LINE_MID.test(envelope.contact.mid)) await this.selectContact(envelope, envelope.contact.mid, ownMid);

@@ -277,8 +277,8 @@ describe('content bridge rules', () => {
     expect(live({ contentType: 0, messageRelationType: 0, relatedMessageId: 'parent' })?.replyToMessageId).toBeNull();
   });
 
-  it('redacts sensitive strings, bounds text, and ignores malformed or oversized metadata', () => {
-    expect(live({ contentType: 6, text: 'code LW-ABCDEFGH' })?.content).toMatchObject({ text: 'code [REDACTED_VERIFICATION_CODE]' });
+  it('keeps sensitive strings as read, bounds text, and ignores malformed or oversized metadata', () => {
+    expect(live({ contentType: 6, text: 'code LW-ABCDEFGH' })?.content).toMatchObject({ text: 'code LW-ABCDEFGH' });
     const long = 'x'.repeat(9000);
     expect((live({ contentType: 42, text: long })?.content as { fallbackText: string }).fallbackText).toHaveLength(4096);
     expect(native({ _contentType: 17, _contentMetadata: '{not-json' })?.content).toMatchObject({ type: 'rich', altText: null });

@@ -423,8 +423,8 @@ database('external monitor foundation', () => {
       ], tailObservations: [] });
     const redacted = await pool.query<{ text_content: string | null; raw: Record<string, unknown> }>(
       'SELECT text_content,raw FROM messages WHERE account_id=$1 AND message_id=$2', [accountId, '9000000000000000016']);
-    expect(redacted.rows[0]?.text_content).toBe('private [REDACTED_VERIFICATION_CODE]');
-    expect(redacted.rows[0]?.raw).toMatchObject({ message: { text: 'private [REDACTED_VERIFICATION_CODE]' },
+    expect(redacted.rows[0]?.text_content).toBe('private LW-ABCDEFGH');
+    expect(redacted.rows[0]?.raw).toMatchObject({ message: { text: 'private LW-ABCDEFGH' },
       native: { sourceDigest: '4'.repeat(64) } });
     expect((redacted.rows[0]?.raw.message as Record<string, unknown>).contentMetadata).toBeUndefined();
   });
@@ -798,7 +798,7 @@ database('external monitor foundation', () => {
         mention_ranges: [{ start: 0, end: 7, userId: 'foreign-user' }] }] });
   });
 
-  it('recomputes mention ranges against text redacted in place and drops ranges that overlap a secret', async () => {
+  it('stores the original text and the given mention ranges when the text holds a secret', async () => {
     const accountId = 'external-tag-range-redaction';
     const { sourceId, generation, modeRevision } = await createSource(accountId);
     const original = { observationId: 'redacted-tag-row', canonicalMessageId: 'native-redacted-tag', nativeMessageId: 'native-redacted-tag',
@@ -813,14 +813,14 @@ database('external monitor foundation', () => {
       { chatType: 'group', chatId: 'redacted-tag-chat', messageId: 'native-redacted-tag' },
     ] });
     await expect(pool.query('SELECT text_content,mention_ranges FROM messages WHERE account_id=$1 AND message_id=$2',
-      [accountId, 'native-redacted-tag'])).resolves.toMatchObject({ rows: [{ text_content: '[REDACTED_VERIFICATION_CODE] @Agent',
-      mention_ranges: [{ start: 29, end: 35, userId: 'tag-user' }] }] });
+      [accountId, 'native-redacted-tag'])).resolves.toMatchObject({ rows: [{ text_content: 'LW-ABCDEFGH @Agent',
+      mention_ranges: [{ start: 12, end: 18, userId: 'tag-user' }] }] });
     const overlapping = await repository.commitDirectPoll({ accountId, sourceId, generation, expectedModeRevision: modeRevision,
       expectedCheckpoint: { rowid: '1' }, batchId: 'tag-redaction-overlap', cursor: { rowid: '1' }, forwardObservations: [],
       tailObservations: [{ ...original, text: 'LW-ABCDEFGH @Agent', mentionRanges: [{ start: 3, end: 8, userId: 'tag-user' }] }] });
     expect(overlapping.conflicts).toBe(0);
     await expect(pool.query('SELECT mention_ranges FROM messages WHERE account_id=$1 AND message_id=$2',
-      [accountId, 'native-redacted-tag'])).resolves.toMatchObject({ rows: [{ mention_ranges: [] }] });
+      [accountId, 'native-redacted-tag'])).resolves.toMatchObject({ rows: [{ mention_ranges: [{ start: 3, end: 8, userId: 'tag-user' }] }] });
   });
 
   it('refreshes mention-only metadata on an unchanged projected tail without reporting a tail repair', async () => {
@@ -1314,7 +1314,7 @@ database('external monitor foundation', () => {
     expect((await pool.query('SELECT count(*) FROM message_source_provenance WHERE source_id=$1', [sourceId])).rows[0]?.count).toBe('2');
     const staged = await pool.query<{ normalized_payload: { text: string } }>(
       "SELECT normalized_payload FROM external_source_observations WHERE source_id=$1 AND observation_id='row-1'", [sourceId]);
-    expect(staged.rows[0]?.normalized_payload.text).toBe('hello [REDACTED_VERIFICATION_CODE] [REDACTED]');
+    expect(staged.rows[0]?.normalized_payload.text).toBe('hello LW-ABCDEFGH RA-a1b2');
   });
 
   it('keeps the projected observation and provenance while recording changed-digest conflict evidence once', async () => {
@@ -1342,7 +1342,7 @@ database('external monitor foundation', () => {
       canonical_text: 'original', conflicts: '1', conflict_batch: 'changed-batch', checkpoint: { rowid: '11' } });
     expect(evidence.rows[0]?.canonical_message_id).toMatch(/^ext1:[a-f0-9]{64}$/);
     expect(evidence.rows[0]?.conflict_digest).not.toBe(evidence.rows[0]?.normalized_digest);
-    expect(evidence.rows[0]?.conflict_payload.text).toBe('changed [REDACTED_VERIFICATION_CODE] [REDACTED]');
+    expect(evidence.rows[0]?.conflict_payload.text).toBe('changed LW-ABCDEFGH RA-private-token');
   });
 
   it('keeps legacy MONITOR_ONLY distinct from EXTERNAL_MONITOR', async () => {

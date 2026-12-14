@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { normalizeNativePicturePath } from '@line-agent/contracts';
+import { cutKeepingSecretsWhole, normalizeNativePicturePath } from '@line-agent/contracts';
 
 /**
  * The single read entry for every person and conversation name shown by the app
@@ -161,7 +161,9 @@ const MAX_MID = 512;
 
 function cleanName(value: string | null | undefined): string | null {
   if (typeof value !== 'string' || value.length === 0 || value.includes('\0')) return null;
-  return value.length <= MAX_CONTACT_NAME ? value : value.slice(0, MAX_CONTACT_NAME);
+  // line_contacts forbids an empty name: a cut that leaves nothing gives no name.
+  const cut = cutKeepingSecretsWhole(value, MAX_CONTACT_NAME);
+  return cut.trim() === '' ? null : cut;
 }
 
 /**

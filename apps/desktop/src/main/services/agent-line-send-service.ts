@@ -18,6 +18,7 @@ import {
   type McpSendItem,
   type McpSendResult,
   type McpSendToTargetOutput,
+  redactForAgent,
   type SendErrorCode,
   type WorkerBinding,
 } from '@line-agent/contracts';
@@ -454,7 +455,7 @@ export class AgentLineSendService implements AgentLineSendHandler {
         || (accountScope !== undefined && accountScope !== null && !accountScope.includes(attachment.accountId))
         || !attachment.relativePath || attachment.sizeBytes === null) return { code: 'send_attachment_unavailable' };
       return { index, auditKind: 'attachment', kind: 'media', mediaKind: attachment.kind === 'image' ? 'image' : 'file',
-        name: attachment.name ?? path.posix.basename(attachment.relativePath),
+        name: redactForAgent(attachment.name ?? path.posix.basename(attachment.relativePath)),
         source: { type: 'stored', relativePath: attachment.relativePath, sizeBytes: attachment.sizeBytes, sha256: attachment.sha256 } };
     }
     const source = await messages.resolveSendSourceMessage(
@@ -462,7 +463,9 @@ export class AgentLineSendService implements AgentLineSendHandler {
     if (!source || source.masked || (accountScope !== undefined && accountScope !== null && !accountScope.includes(item.accountId))) return { code: 'send_source_unavailable' };
     if (source.kind === 'text') {
       if (!source.text) return { code: 'send_source_unavailable' };
-      return { index, auditKind: 'message', kind: 'text', parts: splitDeliveryText(source.text), byteSize: utf8Length(source.text) };
+      // A forward leaves for another chat: the stored original passes the secret rules.
+      const forwardText = redactForAgent(source.text);
+      return { index, auditKind: 'message', kind: 'text', parts: splitDeliveryText(forwardText), byteSize: utf8Length(forwardText) };
     }
     if (source.kind !== 'image' && source.kind !== 'file' && source.kind !== 'video' && source.kind !== 'audio') {
       return { code: 'send_kind_unsupported' };
@@ -471,7 +474,7 @@ export class AgentLineSendService implements AgentLineSendHandler {
       && candidate.relativePath !== null && candidate.sizeBytes !== null);
     if (!attachment) return { code: 'send_attachment_unavailable' };
     return { index, auditKind: 'message', kind: 'media', mediaKind: source.kind === 'image' ? 'image' : 'file',
-      name: attachment.name ?? path.posix.basename(attachment.relativePath!),
+      name: redactForAgent(attachment.name ?? path.posix.basename(attachment.relativePath!)),
       source: { type: 'stored', relativePath: attachment.relativePath!, sizeBytes: attachment.sizeBytes!, sha256: attachment.sha256 } };
   }
 
@@ -616,7 +619,7 @@ export class AgentLineSendService implements AgentLineSendHandler {
     const plan:SendPlan={jobId:input.runId,principalId:SYSTEM_FORWARD_PRINCIPAL,accountId,chatType:input.target.chatType,
       chatId:input.target.chatId,workspacePath:null,managedForward:{attachmentId:input.attachmentId,source:input.source},
       items:[{index:0,auditKind:'attachment',kind:'media',mediaKind:attachment.kind==='image'?'image':'file',
-        name:attachment.name??path.posix.basename(attachment.relativePath),source:{type:'stored',relativePath:attachment.relativePath,
+        name:redactForAgent(attachment.name??path.posix.basename(attachment.relativePath)),source:{type:'stored',relativePath:attachment.relativePath,
           sizeBytes:attachment.sizeBytes,sha256:attachment.sha256}}]};
     const output=await this.run(plan,{signal:input.signal??this.controller.signal,isLive:()=>!this.stopping,validateBeforeSend:input.validateBeforeSend});
     const result=output.results[0];

@@ -10,7 +10,9 @@ export function projectSticons(raw: Record<string, unknown>, storedText: string 
   const native = NativeSourceEnvelopeSchema.safeParse(raw.native);
   if (native.success) {
     const sourceText = sticonSourceTextFromNativeEnvelope(native.data) ?? '';
-    return remapSticonRangesForDisplay(sourceText, sticonRangesFromNativeEnvelope(native.data))
+    const ranges = sticonRangesFromNativeEnvelope(native.data);
+    // A row stores the original text: its ranges need no remap. Only a row that an older writer stored redacted differs from the source text.
+    return (storedText === sourceText ? ranges : remapSticonRangesForDisplay(sourceText, ranges))
       .map((resource) => ({ start: resource.start, end: resource.end, resource }));
   }
   if (storedText === null || storedText.includes('[REDACTED')) return [];

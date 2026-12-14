@@ -26,7 +26,7 @@
 </tr>
 </table>
 
-v1.0.561 · Fixes OAuth sign-in for CoScribe and other MCP servers whose public IPv4 addresses were incorrectly blocked before the browser opened. [v1.0.560 → v1.0.561 Release notes](docs/releases/v1.0.561.md)
+v1.0.563 · Flex message cards now show all of their text. Messages and attachment names are stored and shown as received; friend-invitation codes and room-activation tokens are hidden only in content that the Agent reads or sends. [v1.0.561 → v1.0.563 Release notes](docs/releases/v1.0.563.md)
 
 ## Installation
 

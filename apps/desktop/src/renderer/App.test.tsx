@@ -1359,7 +1359,7 @@ describe('operator console', () => {
       expect(timeline.getByText(summary).closest('.message-content-card')?.textContent).toContain(hint);
     }
     expect(timeline.getAllByText(hint)).toHaveLength(4);
-    expect(timeline.getByText('訂單通知').closest('.rich-content-card')?.querySelector('.flex-card-details')).toBeNull();
+    expect(timeline.getByText('Ｖｅｒｉｆｉｃａｔｉｏｎ').closest('.rich-content-card')?.querySelector('.flex-card-details')).toBeTruthy();
     expect(timeline.getByText('寄送進度').tagName).toBe('STRONG');
     expect(timeline.getByText('包裹已到店').closest('.rich-content-card')?.textContent).toContain('配送通知');
     expect(timeline.getByText('2段階認証番号').closest('.rich-content-card')?.querySelector('.flex-card-details')).toBeNull();

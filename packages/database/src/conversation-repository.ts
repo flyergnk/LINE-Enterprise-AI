@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { redactForAgent } from '@line-agent/contracts';
 import { chatQueueLockKey } from './agent-sessions.js';
 import { insertCommandRecord, readCommandRecord, type CommandRecord } from './command-scopes.js';
 
@@ -351,7 +352,7 @@ export class ConversationRepository {
         ORDER BY m.occurred_at, m.message_id LIMIT $3`,
       [input.key?.accountId ?? null, input.key?.chatId ?? null, Math.max(1, Math.min(500, Math.trunc(input.limit ?? 200)))])).rows;
     return rows.map((row) => ({ accountId: row.account_id, chatId: row.chat_id, messageId: row.message_id, senderId: row.sender_id, kind: row.kind,
-      occurredAt: row.occurred_at, text: row.text_content }));
+      occurredAt: row.occurred_at, text: redactForAgent(row.text_content) }));
   }
 
   /**

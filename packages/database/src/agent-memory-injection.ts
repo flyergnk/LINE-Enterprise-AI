@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { redactForAgent } from '@line-agent/contracts';
 import { resolveAgentMemoryActor } from './agent-memory-actor.js';
 import { MEMORY_INJECT_BUDGET, buildDialogueStateBlock, buildMemoryContext, buildSkillIndex } from './agent-memory-prompts.js';
 import { AgentMemoryRepository, type VectorMinMargin } from './agent-memory-repository.js';
@@ -33,7 +34,7 @@ export async function buildMemoryInjection(db: Queryable, jobId: string, options
       `SELECT m.text_content FROM conversation_messages cm
          JOIN messages m ON m.account_id = cm.account_id AND m.message_id = cm.message_id
         WHERE cm.turn_id = $1 ORDER BY cm.occurred_at, cm.message_id`, [job.turn_id])).rows;
-    queryText = messages.map((message) => message.text_content ?? '').filter((text) => text.trim() !== '').join('\n');
+    queryText = messages.map((message) => redactForAgent(message.text_content ?? '')).filter((text) => text.trim() !== '').join('\n');
     sessionId = (await db.query<{ session_id: string }>('SELECT session_id FROM conversation_turns WHERE turn_id = $1', [job.turn_id])).rows[0]?.session_id ?? null;
   }
   // Keep the last characters: the newest messages of the Turn are the end of the text.

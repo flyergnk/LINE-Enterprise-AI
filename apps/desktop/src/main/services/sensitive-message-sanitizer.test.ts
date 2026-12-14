@@ -17,6 +17,9 @@ describe('pre-persistence sensitive ingress sanitizer', () => {
     expect(result.secretCandidate).toEqual({ code: 'LW-ABCDEFGH', exact: false });
     expect(result.envelope.text).toBe('please use [REDACTED_VERIFICATION_CODE] now');
     expect(JSON.stringify(result.envelope)).not.toContain('LW-ABCDEFGH');
+    // The stored envelope keeps the original text and raw; only the in-memory safe copy is redacted.
+    expect(result.stored.text).toBe('please use LW-ABCDEFGH now');
+    expect(JSON.stringify(result.stored.raw)).toContain('LW-ABCDEFGH');
   });
 
   it('leaves REPLACE metadata byte-identical while masking verification codes', () => {

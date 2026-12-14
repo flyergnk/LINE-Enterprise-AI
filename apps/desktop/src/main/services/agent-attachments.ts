@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { copyFile, mkdir, readFile, realpath, rename, rm, stat, lstat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { AGENT_ATTACHMENT_LIMITS, sniffImageMimeType, type AgentAttachmentUpload, type AgentProvider, type AgentStoredAttachment } from '@line-agent/contracts';
+import { AGENT_ATTACHMENT_LIMITS, redactForAgent, sniffImageMimeType, type AgentAttachmentUpload, type AgentProvider, type AgentStoredAttachment } from '@line-agent/contracts';
 
 /**
  * Files attached in the local Agent room. Main owns the bytes: they are written under
@@ -144,7 +144,8 @@ export async function copyReadyFile(input: {
   const expectedSize = Number(row.size_bytes);
   if (!Number.isSafeInteger(expectedSize) || expectedSize < 0 || !row.sha256) return { reason: COPY_VERIFY_FAILED };
   const expectedHash = row.sha256.toLowerCase();
-  let name = uniqueName(sanitizeAttachmentName(row.name ?? `${row.kind}-${index + 1}`, index), used);
+  // The copy leaves for the Agent: its file name (and so its path) passes the secret rules.
+  let name = uniqueName(sanitizeAttachmentName(redactForAgent(row.name ?? `${row.kind}-${index + 1}`), index), used);
   const target = join(directory, name);
   let created = false;
   // A copy that fails a check is deleted, so no unverified bytes stay in the job directory.

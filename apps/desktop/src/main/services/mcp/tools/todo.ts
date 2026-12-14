@@ -11,6 +11,7 @@ import {
   type TodoUpdateOutput,
 } from '@line-agent/contracts';
 import { McpDomainError, TodoError } from '@line-agent/database';
+import { redactTodoForAgent } from './shared.js';
 import type { InternalToolHandler, JobContext, McpToolDeps } from './types.js';
 
 /**
@@ -36,7 +37,7 @@ export async function callTodo(
       if (!parsed.success) throw new McpDomainError('INVALID_INPUT', parsed.error.issues[0]?.message ?? 'Invalid arguments.');
       try {
         if (toolName === TODO_LIST_TOOL_NAME) {
-          const todos = await access.list(parsed.data as Parameters<typeof access.list>[0]);
+          const todos = (await access.list(parsed.data as Parameters<typeof access.list>[0])).map(redactTodoForAgent);
           return { data: { toolName: TODO_LIST_TOOL_NAME, todos }, resultCount: todos.length };
         }
         if (toolName === TODO_ADD_TOOL_NAME) {
@@ -44,10 +45,10 @@ export async function callTodo(
           const input = parsed.data as { text: string; sourceMessageId?: string };
           const added = await access.add({ chat: todoChat, text: input.text, source: 'agent', sourceMessageId: input.sourceMessageId ?? null,
             jobId: context.jobId, scheduleId: todoScheduleId ?? null });
-          return { data: { toolName: TODO_ADD_TOOL_NAME, created: added.created, todo: added.todo }, resultCount: added.created ? 1 : 0 };
+          return { data: { toolName: TODO_ADD_TOOL_NAME, created: added.created, todo: redactTodoForAgent(added.todo) }, resultCount: added.created ? 1 : 0 };
         }
         const input = parsed.data as { todoId: string; status: Parameters<typeof access.update>[1] };
-        return { data: { toolName: TODO_UPDATE_TOOL_NAME, todo: await access.update(input.todoId, input.status) }, resultCount: 1 };
+        return { data: { toolName: TODO_UPDATE_TOOL_NAME, todo: redactTodoForAgent(await access.update(input.todoId, input.status)) }, resultCount: 1 };
       } catch (error) {
         if (error instanceof TodoError) throw new McpDomainError('INVALID_INPUT', error.message, { cause: error });
         throw error;

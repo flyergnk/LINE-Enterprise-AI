@@ -1,4 +1,4 @@
-import { LINE_CONTENT_KIND_BY_TYPE, LINE_CONTENT_TYPE_NUMBER_BY_NAME, NativeSourceEnvelopeSchema, parseSticonRanges, redactMessageContent, redactSensitiveText, STICON_REPLACE_MAX_BYTES, type ContactDescriptor, type MessageContent, type MessageKind, type NativeSourceEnvelope, type SticonRange } from '@line-agent/contracts';
+import { cutKeepingSecretsWhole, LINE_CONTENT_KIND_BY_TYPE, LINE_CONTENT_TYPE_NUMBER_BY_NAME, NativeSourceEnvelopeSchema, parseSticonRanges, redactSensitiveText, STICON_REPLACE_MAX_BYTES, type ContactDescriptor, type MessageContent, type MessageKind, type NativeSourceEnvelope, type SticonRange } from '@line-agent/contracts';
 
 import { projectFlexCards } from './addons/flex-card.js';
 
@@ -43,7 +43,7 @@ function boundedText(value: unknown, max = MAX_TEXT_CHARS): string | null {
   if (typeof value !== 'string') return null;
   let text = value.replaceAll('\0', '�').trim();
   if (text.length > max) {
-    text = text.slice(0, max);
+    text = cutKeepingSecretsWhole(text, max);
     const last = text.charCodeAt(text.length - 1);
     if (last >= 0xd800 && last <= 0xdbff) text = text.slice(0, -1);
   }
@@ -60,7 +60,7 @@ const convertLocation = (f: BridgeFields): MessageContent => ({ format: 1, type:
   latitude: finiteWithin(f.location?.latitude, 90), longitude: finiteWithin(f.location?.longitude, 180) });
 const convertRich = (variant: 'rich' | 'flex') => (f: BridgeFields): MessageContent => {
   const altText = boundedText(f.metadata.ALT_TEXT);
-  return { format: 1, type: 'rich', variant, altText, ...projectFlexCards(altText, f.metadata.FLEX_JSON) };
+  return { format: 1, type: 'rich', variant, altText, ...projectFlexCards(f.metadata.FLEX_JSON) };
 };
 const convertMedia = (f: BridgeFields): MessageContent => {
   const duration = f.metadata.DURATION;
@@ -167,7 +167,7 @@ const TYPE_TABLE: ReadonlyArray<readonly [number, (f: BridgeFields) => MessageCo
   [0, noProjection, 0], [1, noProjection, 0], [7, noProjection, 0], [14, noProjection, 0],
   [2, convertMedia, 1], [3, convertMedia, 1],
   [13, convertContact, 1], [15, convertLocation, 1],
-  [17, convertRich('rich'), 3], [22, convertRich('flex'), 3],
+  [17, convertRich('rich'), 4], [22, convertRich('flex'), 4],
   [6, convertCall, 1], [9, convertEvent(9), 1], [16, convertEvent(16), 1], [18, convertChatEvent, 2],
 ];
 
@@ -199,7 +199,8 @@ function applyRules(source: BridgeSource, fields: BridgeFields, replyToMessageId
     ? { format: 1 as const, type: 'unsent' as const } : rule.convert({ ...fields, contentType: type });
   // Only the native type-0 member-removal projection changes the kind (text -> event); every other row keeps its type's kind.
   const kind = type === 0 && converted?.type === 'event' ? 'event' : bridgeKindFor(type);
-  return { content: converted === null ? null : redactMessageContent(converted), version: rule.version, kind, replyToMessageId };
+  // The projection keeps the original strings; Agent outputs apply redactMessageContent (contracts) at their boundary.
+  return { content: converted, version: rule.version, kind, replyToMessageId };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -390,7 +391,7 @@ export function sticonSourceTextFromNativeEnvelope(envelope: NativeSourceEnvelop
   } catch { return null; }
 }
 
-/** Sticon ranges projected onto text_content, using the same replacement and overlap rules as mentions. */
+/** Sticon ranges projected onto a text_content that an older writer stored redacted, using the same replacement and overlap rules as mentions. */
 export function remapSticonRangesForDisplay(text: string, ranges: readonly SticonRange[]): SticonRange[] {
   const remapped = redactSensitiveText(text, ranges.map((range, index) => ({ start: range.start, end: range.end, userId: String(index) })));
   return remapped.mentionRanges.flatMap(({ start, end, userId }) => {

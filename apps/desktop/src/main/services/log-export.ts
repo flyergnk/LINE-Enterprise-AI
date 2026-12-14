@@ -1,4 +1,5 @@
 import { homedir } from 'node:os';
+import { redactSensitiveText } from '@line-agent/contracts';
 import type { LogAttachmentRow, LogAuditRow } from '@line-agent/database';
 
 /** The `/log` command: the export is a plain JSON copy of the `audit_logs` and `attachments` rows of the time range. */
@@ -78,6 +79,9 @@ export function redactLine(line: string, counts: RedactionCounts = emptyRedactio
     const quote = value.startsWith('"') || value.startsWith("'") ? value[0] : '';
     return `${name}${separator}${quote}[redacted]${quote}`;
   });
+  // Stored message text and attachment names are original: the verification code and room token rules apply to the export.
+  const secrets = redactSensitiveText(text);
+  if (secrets.redacted) { counts.secret += 1; text = secrets.text; }
   text = text.replace(MID_PATTERN, (mid) => { counts.mid += 1; return `${mid.slice(0, 5)}…`; });
   text = text.replace(homePathPattern(home), () => { counts.path += 1; return '%USERPROFILE%'; });
   return text;

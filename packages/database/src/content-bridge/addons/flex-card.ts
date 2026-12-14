@@ -1,61 +1,67 @@
-import { STICON_REPLACE_MAX_BYTES, flexCardSchemaForHeading } from '@line-agent/contracts';
+import { cutKeepingSecretsWhole, FLEX_MAX_BUBBLES, FLEX_MAX_LINES, FLEX_MAX_LINE_CHARS } from '@line-agent/contracts';
+
+const FLEX_MAX_BYTES = 262_144;
+const FLEX_MAX_DEPTH = 8;
+const FLEX_NODE_BUDGET = 1024;
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// Read only the text boxes in a bounded, standard Flex bubble or carousel.
-// Unsupported content retains the original ALT_TEXT-only projection.
-export function projectFlexCards(heading: string | null, value: unknown) {
-  const schema = flexCardSchemaForHeading(heading);
-  if (!schema) return {};
+function clip(text: string): string {
+  const trimmed = text.replaceAll('\0', '�').trim();
+  if (trimmed.length <= FLEX_MAX_LINE_CHARS) return trimmed;
+  let cut = cutKeepingSecretsWhole(trimmed, FLEX_MAX_LINE_CHARS);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return cut;
+}
+
+// Read every text and span text of a Flex bubble or carousel in document order.
+// Unknown node types are skipped. A reached limit stops the reading and keeps what was read.
+export function projectFlexCards(value: unknown) {
   let root = value;
   if (typeof value === 'string') {
-    if (value.length > STICON_REPLACE_MAX_BYTES || Buffer.byteLength(value, 'utf8') > STICON_REPLACE_MAX_BYTES) return {};
+    if (value.length > FLEX_MAX_BYTES || Buffer.byteLength(value, 'utf8') > FLEX_MAX_BYTES) return {};
     try { root = JSON.parse(value); } catch { return {}; }
   }
   if (!record(root)) return {};
   const bubbles = root.type === 'carousel' ? root.contents : [root];
-  if (!Array.isArray(bubbles) || !bubbles.length || bubbles.length > 6) return {};
-  const cards = [];
-  let budget = 128;
+  if (!Array.isArray(bubbles)) return {};
+  const cards: { text: string; bold: boolean }[][] = [];
+  let budget = FLEX_NODE_BUDGET;
   for (const bubble of bubbles) {
-    if (!record(bubble) || bubble.type !== 'bubble') return {};
+    if (cards.length >= FLEX_MAX_BUBBLES || budget <= 0) break;
+    if (!record(bubble) || bubble.type !== 'bubble') continue;
     const lines: { text: string; bold: boolean }[] = [];
-    function box(node: unknown, depth: number): boolean {
-      if (!record(node) || node.type !== 'box' || depth > 5 || !Array.isArray(node.contents)) return false;
-      for (const child of node.contents) {
-        if (--budget < 0 || !record(child)) return false;
-        if (child.type === 'box') {
-          if (!box(child, depth + 1)) return false;
-        } else if (child.type === 'text') {
-          if (lines.length >= 12) return false;
-          let text = child.text;
-          if (Array.isArray(child.contents) && child.contents.length) {
-            // Flex spans replace the parent text. Join before validation so a
-            // restricted phrase spread over multiple spans stays protected.
-            let joined = '';
-            for (const span of child.contents) {
-              if (--budget < 0 || !record(span) || span.type !== 'span' || typeof span.text !== 'string' ||
-                  joined.length + span.text.length > 256) return false;
-              joined += span.text;
-            }
-            text = joined;
+    // Returns false when reading must stop for this bubble.
+    function visit(node: unknown, depth: number): boolean {
+      if (--budget < 0 || lines.length >= FLEX_MAX_LINES) return false;
+      if (!record(node) || depth > FLEX_MAX_DEPTH) return true;
+      if (node.type === 'box') {
+        if (!Array.isArray(node.contents)) return true;
+        for (const child of node.contents) if (!visit(child, depth + 1)) return false;
+      } else if (node.type === 'text') {
+        let text: unknown = node.text;
+        if (Array.isArray(node.contents) && node.contents.length) {
+          let joined = '';
+          for (const span of node.contents) {
+            if (--budget < 0) return false;
+            if (record(span) && span.type === 'span' && typeof span.text === 'string') joined += span.text;
           }
-          if (typeof text !== 'string') return false;
-          lines.push({ text: text.trim(), bold: child.weight === 'bold' });
-        } else if (typeof child.type !== 'string' || !['separator', 'spacer', 'image', 'icon', 'button'].includes(child.type)) return false;
+          text = joined;
+        }
+        if (typeof text === 'string') {
+          const line = clip(text);
+          if (line) lines.push({ text: line, bold: node.weight === 'bold' });
+        }
       }
       return true;
     }
     for (const section of [bubble.header, bubble.hero, bubble.body, bubble.footer]) {
-      if (section === undefined) continue;
-      if (section === bubble.hero && record(section) && (section.type === 'image' || section.type === 'video')) continue;
-      if (!box(section, 0)) return {};
+      if (section !== undefined && !visit(section, 0)) break;
     }
-    if (!lines.length) return {};
-    cards.push(lines);
+    if (lines.length) cards.push(lines);
   }
-  const parsed = schema.safeParse(cards);
-  return parsed.success ? { cards: parsed.data } : {};
+  return cards.length ? { cards } : {};
 }

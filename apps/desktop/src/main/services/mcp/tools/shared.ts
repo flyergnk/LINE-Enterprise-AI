@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { decodeMcpMessageCursor, encodeMcpMessageCursor, type McpMessageRecord } from '@line-agent/contracts';
+import { decodeMcpMessageCursor, encodeMcpMessageCursor, redactForAgent, type McpMessageRecord } from '@line-agent/contracts';
 import { McpDomainError, type MessageRepository } from '@line-agent/database';
 
 export function redactMcpSensitiveText(value: string | null): string | null {
   if (value === null) return null;
-  return value
+  // The verification code and room token rules are the shared contracts function; the rules below are MCP-only.
+  return redactForAgent(value)
     .replace(/(authorization\s*["']?\s*[:=]\s*["']?)(?:bearer|basic)\s+[^\s"',;]+/gi, '$1[REDACTED]')
     .replace(
       /(["']?\b[A-Z0-9_]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|secret|password|token|certificate|credential)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi,
@@ -14,15 +15,22 @@ export function redactMcpSensitiveText(value: string | null): string | null {
     .replace(/\bla_mcp_[A-Za-z0-9_-]{43}\b/g, '[REDACTED]')
     .replace(/\bsk-[a-zA-Z0-9_-]{8,}/g, '[REDACTED]')
     .replace(/\beyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+/g, '[REDACTED]')
-    .replace(/(\b(?:postgres(?:ql)?|https?):\/\/)[^\s/@]+:[^\s/@]+@/gi, '$1[REDACTED]@')
-    .replace(/\bLW-[A-HJ-NP-Z2-9]{8}\b/g, '[REDACTED_VERIFICATION_CODE]')
-    .replace(/\bRA-[A-Za-z0-9_-]+/g, '[REDACTED]');
+    .replace(/(\b(?:postgres(?:ql)?|https?):\/\/)[^\s/@]+:[^\s/@]+@/gi, '$1[REDACTED]@');
+}
+
+/** A to-do for an Agent output: the row keeps the original text; the text and the merged message texts pass the secret rules. */
+export function redactTodoForAgent<T extends { text: string; merged?: ReadonlyArray<{ text: string }> | undefined }>(todo: T): T {
+  return { ...todo, text: redactForAgent(todo.text),
+    ...(todo.merged ? { merged: todo.merged.map((message) => ({ ...message, text: redactForAgent(message.text) })) } : {}) };
 }
 
 export function redactMessages(messages: readonly McpMessageRecord[]): McpMessageRecord[] {
   return messages.map((message) => ({
     ...message,
     text: redactMcpSensitiveText(message.text),
+    attachments: message.attachments.map((attachment) => ({
+      ...attachment, name: redactForAgent(attachment.name), mimeType: redactForAgent(attachment.mimeType),
+    })),
   }));
 }
 

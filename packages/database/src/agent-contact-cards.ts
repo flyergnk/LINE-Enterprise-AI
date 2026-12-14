@@ -1,4 +1,4 @@
-import type { InboundEnvelope } from '@line-agent/contracts';
+import { redactForAgent, type InboundEnvelope } from '@line-agent/contracts';
 import { bridgeNativeEnvelope } from './content-bridge/index.js';
 
 /** Contact cards shown to the Agent with the next text of the same sender (docs/architecture/agent-line-send.md). */
@@ -12,7 +12,8 @@ interface Queryable { query<R extends Record<string, unknown>>(sql: string, valu
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const text = (value: unknown, max: number): string | null => {
   if (typeof value !== 'string') return null;
-  const flat = value.replace(/\s+/g, ' ').trim();
+  // The cards go to the Agent: redact the full value first, then cut.
+  const flat = redactForAgent(value.replace(/\s+/g, ' ').trim());
   return flat.length === 0 ? null : flat.slice(0, max);
 };
 
@@ -45,7 +46,7 @@ export function parseStoredContact(content: unknown, raw: unknown): { mid: strin
 
 /** One line per card, oldest first: `[聯絡人卡片] 林曉安（mid: u…）`. */
 export function formatContactCardBlock(cards: readonly Pick<ContactCard, 'mid' | 'displayName'>[]): string {
-  return cards.map((card) => `${AGENT_CONTACT_CARD_PREFIX} ${card.displayName ?? '（未命名）'}${card.mid ? `（mid: ${card.mid}）` : ''}`).join('\n');
+  return cards.map((card) => `${AGENT_CONTACT_CARD_PREFIX} ${redactForAgent(card.displayName) ?? '（未命名）'}${card.mid ? `（mid: ${card.mid}）` : ''}`).join('\n');
 }
 
 /**

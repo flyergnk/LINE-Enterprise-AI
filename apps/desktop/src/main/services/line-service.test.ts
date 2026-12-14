@@ -816,15 +816,14 @@ describe('LineService group mention authorization fast path', () => {
     expect(replies).toEqual([]);
   });
 
-  it('passes only an in-memory exact own-mention group token while persisting a redacted message', async () => {
+  it('passes only an in-memory exact own-mention group token while persisting the original message', async () => {
     const { service, archived, enrollmentInputs, kicked } = setup({ handledMessageId: 'group-token' });
     const code = 'LW-ABCDEFGH';
     await service.bind({ accountId: 'a', workerInstanceId: 'w1', controlEpoch: 1, mode: 'ACTIVE_CONTROL' });
     await service.handleWorkerEvent('w1', { ...batch(), envelopes: [groupMessage({ messageId: 'group-token',
       text: `@Agent ${code}`, mentionIds: ['agent-mid'], mentionRanges: [{ start: 0, end: 6, userId: 'agent-mid' }] })] });
     const stored = archived[0]!.envelopes[0]!;
-    expect(stored.text).toBe('@Agent [REDACTED_VERIFICATION_CODE]');
-    expect(JSON.stringify(stored)).not.toContain(code);
+    expect(stored.text).toBe(`@Agent ${code}`);
     expect(enrollmentInputs[0]).toEqual({ candidate: { code, exact: true }, ownMid: 'agent-mid' });
     expect(archived[0]!.decisions).toEqual([{ eligible: false, action: 'ignore' }]);
     expect(kicked).toEqual([]);
@@ -888,7 +887,7 @@ describe('LineService unavailable workspace routing', () => {
     expect(commands).toMatchObject([{ type: 'ackBatch', batchId: 'b1' }]);
   });
 
-  it('passes code candidates only in memory and archives/routes a redacted placeholder', async () => {
+  it('passes code candidates with a safe in-memory envelope, stores the original and routes no job', async () => {
     const persisted: Array<{ batch: unknown; decisions: unknown[] }> = [];
     const received: unknown[] = [];
     const event = batch();
@@ -913,8 +912,8 @@ describe('LineService unavailable workspace routing', () => {
     await service.handleWorkerEvent('w1', event);
 
     const stored = (persisted[0]!.batch as Extract<LineWorkerEvent, { type: 'batch' }>).envelopes[0]!;
-    expect(stored.text).toBe('[REDACTED_VERIFICATION_CODE]');
-    expect(JSON.stringify(stored)).not.toContain('LW-ABCDEFGH');
+    expect(stored.text).toBe('LW-ABCDEFGH');
+    expect(stored.raw).toEqual({ message: { text: 'LW-ABCDEFGH' } });
     expect(persisted[0]!.decisions).toEqual([{ eligible: false, action: 'ignore' }, { eligible: false, action: 'ignore' }]);
     expect(received[0]).toMatchObject({ candidate: { code: 'LW-ABCDEFGH', exact: true },
       safeEnvelope: { text: '[REDACTED_VERIFICATION_CODE]' } });
@@ -1425,7 +1424,7 @@ database('LineService transaction and worker identity', () => {
     expect(stored.rows).toEqual([{ text_content: '654321' }]);
   });
 
-  it('sanitizes room activation candidates before callbacks, archive/search, and provider routing', async () => {
+  it('keeps room activation candidates out of callbacks and provider routing and stores them as received', async () => {
     const token = `RA-${'A'.repeat(43)}`;
     const callbacks: string[] = [];
     const kicked: string[] = [];
@@ -1449,10 +1448,10 @@ database('LineService transaction and worker identity', () => {
     const stored = await pool.query('SELECT message_id,text_content,raw::text FROM messages WHERE message_id = ANY($1::text[]) ORDER BY message_id',
       [['activation-request', 'activation-copied']]);
     expect(stored.rows).toHaveLength(2);
-    expect(stored.rows.map((row) => `${row.text_content}|${row.raw}`).join('\n')).not.toContain(token);
+    expect(stored.rows.map((row) => `${row.text_content}|${row.raw}`).join('\n')).toContain(token);
     const searchable = await messages.searchMessages({ key: { accountId: 'a', chatType: 'group', chatId: 'activation-room' },
       text: token, limit: 20 });
-    expect(searchable).toEqual([]);
+    expect(searchable.map((row) => row.messageId)).toEqual(['activation-copied']);
     const jobs = await pool.query("SELECT count(*) FROM agent_jobs WHERE source_message_id = ANY($1::text[])",
       [['activation-request', 'activation-copied']]);
     expect(jobs.rows[0].count).toBe('0');
@@ -1852,7 +1851,7 @@ database('LineService transaction and worker identity', () => {
     expect(jobs.rows[0].count).toBe('0');
   });
 
-  it('redacts copied room token candidates from history before archive and search', async () => {
+  it('archives copied room token candidates from history as received', async () => {
     const token = `RA-${'A'.repeat(43)}`;
     const service = new LineService(accounts, messages, settings, { async send() {} },
       { kick() {}, async stopChat() {}, async resetChat() {} });
@@ -1865,11 +1864,13 @@ database('LineService transaction and worker identity', () => {
 
     const stored = await pool.query("SELECT text_content,raw::text FROM messages WHERE message_id='history-token-message'");
     expect(stored.rows).toHaveLength(1);
-    expect(`${stored.rows[0].text_content}|${stored.rows[0].raw}`).not.toContain(token);
-    expect(await messages.searchMessages({ key: { accountId: 'a', chatType: 'room', chatId: 'history-room' }, text: token, limit: 10 })).toEqual([]);
+    expect(stored.rows[0].text_content).toBe(token);
+    expect(stored.rows[0].raw).toContain(token);
+    expect((await messages.searchMessages({ key: { accountId: 'a', chatType: 'room', chatId: 'history-room' }, text: token, limit: 10 }))
+      .map((row) => row.messageId)).toEqual(['history-token-message']);
   });
 
-  it('redacts attachment metadata from live, history, and own-message echoes before persistence and listing', async () => {
+  it('keeps attachment metadata of live, history, and own-message echoes as received in persistence and listing', async () => {
     const token = `RA-${'A'.repeat(43)}`;
     const normalized = (id: string, senderId: string, source: 'live' | 'history') => normalizeOperation({
       revision: id, type: 26, message: { id, from: senderId, to: 'c-attachment-secret', toType: 2,
@@ -1891,16 +1892,15 @@ database('LineService transaction and worker identity', () => {
     const rows = await pool.query('SELECT message_id,name,mime_type FROM attachments WHERE message_id = ANY($1::text[]) ORDER BY message_id',
       [['attachment-live-secret', 'attachment-echo-secret', 'attachment-history-secret']]);
     expect(rows.rows).toHaveLength(3);
-    expect(JSON.stringify(rows.rows)).not.toContain(token);
+    expect(rows.rows.map((row) => row.name)).toEqual([`${token}.txt`, `${token}.txt`, `${token}.txt`]);
     expect(rows.rows.map((row) => row.message_id)).toEqual([
       'attachment-echo-secret', 'attachment-history-secret', 'attachment-live-secret',
     ]);
     const listed = await messages.listAttachments({ accountId: 'a', chatType: 'group', chatId: 'c-attachment-secret' }, null, 10);
     expect(listed.attachments).toHaveLength(3);
-    expect(JSON.stringify(listed.attachments)).not.toContain(token);
     for (const item of listed.attachments) {
-      expect(item.name).toBe('[REDACTED].txt');
-      expect(item.mimeType).toBe('application/[REDACTED]');
+      expect(item.name).toBe(`${token}.txt`);
+      expect(item.mimeType).toBe(`application/${token}`);
     }
   });
 

@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import type { ConversationKey, WritableConversationKey } from '@line-agent/contracts';
+import { redactForAgent, type ConversationKey, type WritableConversationKey } from '@line-agent/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { activeAccountRef } from './account-ref.js';
 
@@ -512,12 +512,14 @@ export class AttachmentStorageRepository {
          AND m.occurred_at BETWEEN $5::timestamptz-interval '10 minutes' AND $5::timestamptz+interval '10 minutes'
        ORDER BY abs(extract(epoch FROM (m.occurred_at-$5::timestamptz))),m.message_id LIMIT $6`,
       [row.account_id, row.chat_type, row.chat_id, row.message_id, row.occurred_at.toISOString(), Math.max(0, Math.min(10, Math.trunc(nearbyLimit)))]);
-    return { name: displayAttachmentName(row.name, row.kind), kind: row.kind, mimeType: row.mime_type, sizeBytes: row.size_bytes === null ? null : Number(row.size_bytes),
-      relativePath: row.relative_path, occurredAt: row.occurred_at.toISOString(), ownText: row.text_content ?? '',
-      nearby: near.rows.map((item) => ({ senderDisplayName: item.sender.trim(), text: item.text_content, occurredAt: item.occurred_at.toISOString() }))
+    // The classifier prompt goes to the Agent: name, mime type and message texts pass the shared secret rules.
+    return { name: redactForAgent(displayAttachmentName(row.name, row.kind)), kind: row.kind, mimeType: redactForAgent(row.mime_type), sizeBytes: row.size_bytes === null ? null : Number(row.size_bytes),
+      relativePath: row.relative_path, occurredAt: row.occurred_at.toISOString(), ownText: redactForAgent(row.text_content ?? ''),
+      nearby: near.rows.map((item) => ({ senderDisplayName: item.sender.trim(), text: redactForAgent(item.text_content), occurredAt: item.occurred_at.toISOString() }))
         .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt)) };
   }
 
+  /** For the download-folder page of the UI only: the original attachment name. A reader that sends it to an Agent or LLM must call redactForAgent. */
   async listRecentClassifications(key: AttachmentStorageKey, limit = 10): Promise<RecentClassification[]> {
     const result = await this.pool.query<{ name: string | null; kind: string; folder_name: string | null; decided_by: ClassificationDecidedBy; reason: string | null; decided_at: Date }>(
       `SELECT a.name,a.kind,c.folder_name,c.decided_by,c.reason,c.decided_at FROM attachment_storage_classifications c

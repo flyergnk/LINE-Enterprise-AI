@@ -9,7 +9,7 @@ import { upsertLineContacts } from './name-resolution.js';
 import { bridgeLiveMessage, bridgeNativeEnvelope, isRecalledNativeEnvelope, messageEditMarkerFromNative, messageEditMarkerFromRaw, nativeChatEventMids, type MessageEditMarker } from './content-bridge/index.js';
 import { loadChatEventNames } from './content-bridge/chat-event-names.js';
 import { ChatTypeSchema, NativeCatalogRecordSchema, NativeSourceEnvelopeSchema, NativeStickerMetadataSchema,
-  NativeAttachmentDescriptorSchema, NativeConversationMetadataSchema, NativeDirectoryRowSchema, normalizeMentionRanges, redactSensitiveString, redactSensitiveText, storedTextForKind, type ChatType, type MentionRange, type NativeAttachmentDescriptor, type NativeCatalogRecord,
+  NativeAttachmentDescriptorSchema, NativeConversationMetadataSchema, NativeDirectoryRowSchema, holdsSecret, normalizeMentionRanges, redactForAgent, storedTextForKind, type ChatType, type MentionRange, type NativeAttachmentDescriptor, type NativeCatalogRecord,
   type MessageContent, type NativeConversationMetadata, type NativeDirectoryRow, type NativeSourceEnvelope, type NativeStickerMetadata } from '@line-agent/contracts';
 
 const MAX_OBSERVATIONS = 100;
@@ -456,11 +456,8 @@ function normalizeObservation(value: ExternalObservation): ExternalObservation {
   const attachments = value.attachments === undefined ? undefined
     : Array.isArray(value.attachments) && value.attachments.length <= 32
       ? value.attachments.map((item) => {
-        const descriptor = NativeAttachmentDescriptorSchema.parse(item);
-        // Same secret rules as the live path (name/mimeType), applied before the digest.
-        return { ...descriptor,
-          name: descriptor.name === null || descriptor.name === undefined ? descriptor.name : redactSensitiveString(descriptor.name),
-          mimeType: descriptor.mimeType === null || descriptor.mimeType === undefined ? descriptor.mimeType : redactSensitiveString(descriptor.mimeType) };
+        // Name and mimeType are stored as read; the Agent outputs redact them.
+        return NativeAttachmentDescriptorSchema.parse(item);
       })
       : (() => { throw new Error('Invalid external native attachment descriptors'); })();
   const senderName = typeof value.senderName === 'string' && value.senderName.trim().length > 0 && value.senderName.length <= 256 && !value.senderName.includes('\0')
@@ -472,13 +469,11 @@ function normalizeObservation(value: ExternalObservation): ExternalObservation {
   const date = new Date(value.occurredAt);
   if (!Number.isFinite(date.getTime())) throw new Error('Invalid external observation timestamp');
   const sourceText = value.text?.replace(/\0/gu, '\uFFFD') ?? null;
-  // Shared storage contract (packages/contracts redaction.ts): in-place secret replacement with
-  // recomputed mention ranges, and a text body only for kind 'text'.
+  // Shared storage contract (packages/contracts redaction.ts): the original text, and a text body only for kind 'text'.
   const sourceRanges = normalizeExternalMentionRanges(sourceText, value.mentionRanges);
-  const redaction = sourceText === null ? null : redactSensitiveText(sourceText, sourceRanges ?? []);
-  const text = storedTextForKind(kind, redaction?.text ?? null);
+  const text = storedTextForKind(kind, sourceText);
   const mentionRanges = sourceRanges === undefined ? undefined
-    : text === null ? [] : normalizeMentionRanges(text, redaction!.mentionRanges);
+    : text === null ? [] : normalizeMentionRanges(text, sourceRanges);
   const mentionIds = value.mentionIds === undefined ? undefined : (() => {
     if (!Array.isArray(value.mentionIds) || value.mentionIds.length > 128
       || value.mentionIds.some((id) => typeof id !== 'string' || !id || id.length > 512)) {
@@ -530,6 +525,12 @@ function canonicalDigest(observation: ExternalObservation): string {
 
 function isLineInt64(id: string): boolean {
   return /^(?:0|[1-9][0-9]{0,18})$/.test(id) && BigInt(id) <= 9223372036854775807n;
+}
+
+/** True when the text, an attachment name or mime type, or the raw data of an observation holds a verification code or a room token. */
+function observationHoldsSecret(observation: ExternalObservation): boolean {
+  return holdsSecret(observation.text, observation.attachments?.map((item) => [item.name, item.mimeType]) ?? null,
+    observation.livePayload?.raw ?? null, observation.nativePayload ?? null);
 }
 
 function hasNativeLineMessageIdentity(observation: ExternalObservation): boolean {
@@ -1476,7 +1477,7 @@ export class ExternalMonitorRepository {
     if (presenceWindows !== undefined && tailWindow === undefined) throw new Error('External presence windows require a tail window');
     const forward = input.forwardObservations.map(normalizeObservation);
     const forwardingText=new Map(input.forwardObservations.map((observation)=>[observation.observationId,
-      redactSensitiveText(observation.text??'').text]));
+      redactForAgent(observation.text??'')]));
     const tail = input.tailObservations.map(normalizeObservation);
     if (forward.some((row) => row.canonicalMessageId === null) || tail.some((row) => row.canonicalMessageId === null)) {
       throw new Error('External direct poll contains a row without a canonical message ID');
@@ -1645,7 +1646,9 @@ export class ExternalMonitorRepository {
           }
           nameCandidates.push(observation);
           if (await upsertCanonicalLineMessage(client, input.accountId, input.sourceId, observation)) rememberChanged(observation);
-          if (staged.rowCount === 1 && input.dispatchEligible === true) {
+          // A message that holds a verification code or a room token (text, attachment names, raw data) creates no work:
+          // no schedule forward, no task trigger and no to-do. It is stored only.
+          if (staged.rowCount === 1 && input.dispatchEligible === true && !observationHoldsSecret(observation)) {
             await captureScheduleForward(client,{ accountId:input.accountId,chatType:observation.chatType,chatId:observation.chatId,messageId:observation.canonicalMessageId!,attachmentOrder:observation.attachments?.map((item)=>item.id)??[],externalMonitor:true },forwardingText.get(observation.observationId));
             // Message watch of the Agent tasks: under a SAVEPOINT, so a capture failure never aborts this ingress transaction.
             await captureTaskTriggersSafely(client,{ accountId:input.accountId,chatType:observation.chatType,chatId:observation.chatId,messageId:observation.canonicalMessageId! },{ forceRules:true });
