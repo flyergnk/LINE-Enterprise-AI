@@ -60,3 +60,5 @@ export * from './schedule-forward-repository.js';
 export * from './external-session-repository.js';
 export * from './acp-bot-repository.js';
 export * from './acp-bot-token-repository.js';
+export * from './official-line-control-repository.js';
+export * from './official-line-call-repository.js';

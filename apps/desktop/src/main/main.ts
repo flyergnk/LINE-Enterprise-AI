@@ -59,6 +59,7 @@ import { CHROME_EXTENSION_STORE_URL, parseLineMediaUrl } from '@line-agent/contr
 import { createLocaleSettings, getEffectiveLocale, setEffectiveLocaleReader } from './locale-settings.js';
 import { installEditContextMenu } from './edit-context-menu.js';
 import { nativeDesktopText } from '../desktop-system-copy.js';
+import { createOperationFrame } from './official-line-operation-frame.js';
 import { createLocaleIpcAdapter } from './locale-ipc.js';
 import { createRestartNoticeStore } from './services/restart-notice-store.js';
 import { createFileUpdateCheckStore, createUpdateCheckService, type AutoInstallEvent, type UpdateCheckService } from './services/update-check-service.js';
@@ -409,6 +410,8 @@ async function initializeServices(): Promise<void> {
     // The authorization page of an MCP OAuth login opens in the system browser.
     openExternal: (url) => shell.openExternal(url),
     accountsDirectory: path.join(app.getPath('userData'), 'llm-accounts'),
+    // The call voice service: the folder of the downloaded speech program and models (%LOCALAPPDATA%\LineAgentAssistant\voice, as `mcp-bridge` below).
+    ...(process.env.LOCALAPPDATA ? { voiceDirectory: path.join(process.env.LOCALAPPDATA, 'LineAgentAssistant', 'voice') } : {}),
     // A click on a message-rule notification shows and focuses the main window, then asks the renderer to open the chat.
     forwardNotify: createForwardNotifier({ Notification, onError: (error) => audit.failure(diagnosticFailure('agent', 'execute', error)),
       focusWindow: (notice) => {
@@ -452,10 +455,30 @@ async function initializeServices(): Promise<void> {
       discardNotice: () => restartNotices.discard(),
     },
     mcpLocalClientAppPath: app.getAppPath(), mcpLocalClientPackaged: app.isPackaged,
+    // The same protected folder list as the AGY file tools: user data, the data root of the bootstrap, the install and resource folders.
+    officialLineProtectedRoots: [...agyProtectedDirectories,
+      ...((process.env.ProgramData ?? process.env.PROGRAMDATA) ? [path.join((process.env.ProgramData ?? process.env.PROGRAMDATA) as string, 'LineAgentAssistant')] : [])],
+    // Official LINE control: the frame around the official LINE window while an item drives it, and the notification of a new pending approval.
+    // The notification has fixed text (no chat name and no message text). A click shows the window and opens Settings on the official LINE tab.
+    createOfficialLineOperationFrame: (frameDeps) => createOperationFrame({ ...frameDeps, pollMs: 1_000 }),
+    notifyOfficialLinePending: () => {
+      if (!Notification.isSupported()) return;
+      const locale = getEffectiveLocale();
+      const notification = new Notification({ title: nativeDesktopText(locale, 'officialLinePendingTitle'), body: nativeDesktopText(locale, 'officialLinePendingBody'), silent: false });
+      notification.on('click', () => {
+        if (!window) return;
+        if (window.isMinimized()) window.restore();
+        window.show(); window.focus();
+        const event = IpcEventSchema.safeParse({ type: 'openOfficialLineSettings' });
+        if (event.success) publish(event.data);
+      });
+      notification.show();
+    },
+    ...(process.env.LOCALAPPDATA ? { mcpLocalClientBridge: { root: path.join(process.env.LOCALAPPDATA, 'LineAgentAssistant', 'mcp-bridge'), runtimeVersion: process.versions.electron } } : {}),
     previewCacheRoot: path.join(app.getPath('userData'), 'cache', 'line-image-previews'),
     mediaCacheRoot: path.join(app.getPath('userData'), 'avatar-cache'),
     downloadBridgeRoot: path.join(app.getPath('userData'), 'official-download-bridge'),
-    openAttachmentPath: (file) => shell.openPath(file), openFolderPath: (folder) => shell.openPath(folder),
+    openAttachmentPath: (file) => shell.openPath(file), showItemInFolder: (file) => shell.showItemInFolder(file), openFolderPath: (folder) => shell.openPath(folder),
     chooseProjectFolder: async () => {
       const result = await dialog.showOpenDialog(window!, { title: nativeDesktopText(getEffectiveLocale(), 'projectFolder'), properties: ['openDirectory'] });
       return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]!;

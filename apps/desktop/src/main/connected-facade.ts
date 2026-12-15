@@ -24,7 +24,7 @@ import type {
   AgentCliProvider, AgentEvent, AgentProvider, AgentRunRequest, ResumeSessionValidationResult, ConversationKey, DiagnosticIdentity, IpcEvent, IpcRequest, IpcResult, LineWorkerCommand,
   LineWorkerEvent, WorkerBinding, ComponentHealth, LineServerErrorCode, LineTransportKind, ChromeLtsmUnavailableStatus,
 } from '@line-agent/contracts';
-import { CHROME_LTSM_UNAVAILABLE_CODE, resolveLineTransport, type ContactRelation } from '@line-agent/contracts';
+import { CHROME_LTSM_UNAVAILABLE_CODE, OFFICIAL_LINE_SEND_LOG_FILTERED_LIMIT, OFFICIAL_LINE_SEND_LOG_LIMIT, OFFICIAL_LINE_VOICE_TEST_TEXT, resolveLineTransport, type ContactRelation } from '@line-agent/contracts';
 import { CHROME_EXTENSION_VERSION } from '@line-agent/line-chrome';
 import type { ChromeLtsmControl } from './services/chrome-ltsm-service.js';
 import { mkdir } from 'node:fs/promises';
@@ -33,7 +33,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_AGENT_RESIDENT_LIMITS, AGENT_SCHEDULE_QUEUE_KEY, DEFAULT_AGENT_STATUS_ICONS, DEFAULT_DOWNLOAD_BRIDGE_INTERVALS, isWritableChatType } from '@line-agent/contracts';
 import {
-  AccountRepository, AdminRepository, CommunityMemberGrantRepository, AgentExtensionsRepository, AgentPermissionRepository, AGENT_RUNTIME_DEFAULTS, AgentRepository, AgentWorkerRepository, AgentScheduleRepository, resolveAccountRef, resolveSendTarget, resolveJobPolicy, isGroupAdmin, resolveUserPermissions, deriveToolPolicy, FREE_MODE_MEMBER_ID, AlbumNotificationTaskRepository, ChatAlbumCatalogRepository, type AlbumNotificationTaskChat, type AlbumNotificationTaskErrorCode, walkAlbumTaskMessagePages, AutoResponderRepository, ExternalMonitorRepository, FriendWhitelistRepository, McpTokenRepository, MessageRepository, AttachmentStorageRepository, ProjectFolderRepository, RoomFreeModeRepository, ExternalSessionRepository, SettingsRepository, ProviderQuotaRepository, AccountSourceRepository, PendingTurnRepository, effectiveDefaultId, normalizedFallbackOrder, migrate,
+  AccountRepository, AdminRepository, CommunityMemberGrantRepository, AgentExtensionsRepository, AgentPermissionRepository, AGENT_RUNTIME_DEFAULTS, AgentRepository, AgentWorkerRepository, AgentScheduleRepository, resolveAccountRef, resolveSendTarget, resolveJobPolicy, isGroupAdmin, resolveUserPermissions, deriveToolPolicy, FREE_MODE_MEMBER_ID, AlbumNotificationTaskRepository, ChatAlbumCatalogRepository, type AlbumNotificationTaskChat, type AlbumNotificationTaskErrorCode, walkAlbumTaskMessagePages, AutoResponderRepository, ExternalMonitorRepository, FriendWhitelistRepository, McpTokenRepository, OfficialLineControlRepository, OfficialLineCallRepository, MessageRepository, AttachmentStorageRepository, ProjectFolderRepository, RoomFreeModeRepository, ExternalSessionRepository, SettingsRepository, ProviderQuotaRepository, AccountSourceRepository, PendingTurnRepository, effectiveDefaultId, normalizedFallbackOrder, migrate,
 } from '@line-agent/database';
 import type { Attachment, FailoverScope } from '@line-agent/database';
 import type { DesktopServiceFacade } from './service-facade.js';
@@ -70,7 +70,8 @@ import { createConversationWiring } from './services/conversation/conversation-w
 import { TodoCommandService } from './services/todo-command.js';
 import { CodexAssistService } from './services/codex-assist-service.js';
 import { createReplyContextResolver, createSteerAttachmentPreparer } from './services/agent-reply-context.js';
-import { resolveEffectivePersona } from './services/agent-persona.js';
+import { readGlobalPersona, resolveEffectivePersona } from './services/agent-persona.js';
+import { OpenAiVoiceKey, VoiceDownloads, type VoiceSettingName } from './services/official-line-call-voice/index.js';
 import { defaultProjectPathPolicy } from './services/project-folder-path.js';
 import { ProjectFolderService } from './services/project-folder-service.js';
 import { ExtensionCommandService } from './services/extension-command.js';
@@ -124,10 +125,19 @@ import { RestartCommandService, type RestartControl } from './services/restart-c
 import { UpdateCommandService, type UpdateControl } from './services/update-command-service.js';
 import { RoomAutomationService, type RoomAutomationTransport } from './services/room-automation.js';
 import { McpService } from './services/mcp-service.js';
+import { DEFAULT_RATE_LIMIT, DEFAULT_SEND_FILE_CHECK_CONFIG, SlidingWindowRateLimiter, checkSendFile, createApprovalBroker, createOfficialLineUiService, createSendLogger, createSendQueue,
+  createSendRecheck, createUiaLock, deleteMessage, findChat, playVoiceTest, sendItems, settingChangeCode, type ApprovalBroker, type DeleteMessageDeps, type DeleteMessageRequest, type FindChatDeps,
+  type FindChatRequest, type OfficialLineUiService, type SendItemsDeps, type SendItemsRequest } from './services/official-line-control/index.js';
+import { isOfficialLineControlRequest, handleOfficialLineControlRequest } from './facade/ipc-dispatch/official-line-control.js';
+import { CALL_CONFIG, createMediaClient } from './services/official-line-call/index.js';
+import { callFailureDetail, createOfficialLineCallWiring, resolveOfficialLineMediaResourceRoot, type OfficialLineCallWiring } from './official-line-call-wiring.js';
+import { createChatWindowFinder, createDeleteAction, createEnvironmentChecker, createFileDialogSender, createImagePaster, createLineWindowReader, createResultChecker, createSendAction,
+  createStateChecker, createUiaClient, type LineWindowRect } from './services/official-line-uia/index.js';
 import { AgentApprovalBroker } from './services/agent-approval-broker.js';
 import { resolveWritePathEvidence } from './services/write-path-evidence.js';
 import { McpHttpServer } from './services/mcp-http-server.js';
 import { McpLocalClients } from './services/mcp-local-clients.js';
+import { McpBridgeInstall } from './services/mcp-bridge-install.js';
 import { DpapiUserSecretBackend, type SecretBackend, type SecretStore } from './services/secret-store.js';
 import { JevSettings } from './services/jev-settings.js';
 import { JevUsageTracker } from './services/jev-usage.js';
@@ -285,6 +295,8 @@ export interface ConnectedFacadeOptions {
   attachmentRoot: string;
   /** `userData/llm-accounts`: the directories of the managed CLI accounts. Without it the account source actions are unavailable. */
   accountsDirectory?: string;
+  /** `userData/voice`: the speech program and the models of the call voice service. Without it (or without `secretStore`) the voice service does not exist. */
+  voiceDirectory?: string;
   /** The one-time notice for the first resumed job of a session that existed before an app version change. */
   agentUpgradeNotice?: AgentUpgradeNotice;
   /**
@@ -309,6 +321,8 @@ export interface ConnectedFacadeOptions {
   /** The restart hooks for the LINE `/restart` command. Main always supplies them; without them (tests) the command is not handled. */
   restartControl?: RestartControl;
   openAttachmentPath?: (file: string) => Promise<string>;
+  /** Opens Explorer at the folder of a file and selects it (shell.showItemInFolder). */
+  showItemInFolder?: (file: string) => void;
   /** Opens a chat folder in Explorer (shell.openPath); falls back to openAttachmentPath. Resolves to '' on success. */
   openFolderPath?: (folder: string) => Promise<string>;
   /** Opens the OS folder picker for Settings → 資料夾; resolves to the chosen path, or null when cancelled. */
@@ -345,7 +359,21 @@ export interface ConnectedFacadeOptions {
   mcpLocalClientExecPath?: string;
   mcpLocalClientBridgePath?: string;
   mcpLocalClientAppPath?: string;
+  /** Folders whose files official_line_send never sends: the App data folders and the install and resource folders (the main process passes its own protected folder list). */
+  officialLineProtectedRoots?: readonly string[];
+  /**
+   * Creates the operation frame (a click-through frame around the official LINE window, never takes focus) from a reader of the LINE window
+   * rectangles. The main process passes the Electron implementation. Absent (tests): no frame is shown.
+   */
+  createOfficialLineOperationFrame?: (deps: { readWindows(signal: AbortSignal): Promise<LineWindowRect[] | null> }) => OfficialLineOperationFrame;
+  /** Shows the desktop notification of a new pending approval (no message text) and brings the app window to the official LINE settings tab on a click. */
+  notifyOfficialLinePending?: () => void;
   mcpLocalClientPackaged?: boolean;
+  /**
+   * Present: the Claude Desktop entry starts the bridge copy in `root`, and the app corrects a managed entry after the MCP server listens.
+   * Absent (tests): the entry starts the bridge in place and nothing is corrected at the start.
+   */
+  mcpLocalClientBridge?: { root: string; runtimeVersion: string };
   /** Packaged app-owned Skills directory (contains linejs-mcp/SKILL.md). */
   skillsDirectory?: string;
   /** Editable Skills directory under userData; holds the editable copy of linejs-summary. */
@@ -369,6 +397,83 @@ export interface ConnectedFacadeOptions {
   /** App folder of the Primary Admin download bridge (`ext/`, `profile/`, `login.json`). Absent = the bridge is not available. */
   downloadBridgeRoot?: string;
 }
+
+/** The built `dist/line-uia/v1` folder; in a packaged app it is in `app.asar.unpacked`, the same rule as the stdio bridge. */
+export function resolveOfficialLineUiaResourceRoot(appPath: string, packaged: boolean): string {
+  const root = packaged ? appPath.replace(/app\.asar(?:\\|\/)?$/, 'app.asar.unpacked') : appPath;
+  return path.join(root, 'dist', 'line-uia', 'v1');
+}
+
+/**
+ * Configuration of the official LINE find flow. The values are the assembly values of LineBridge (src/main/index.ts UIA_CONFIG); the
+ * components take them as configuration. The format strings are the Traditional Chinese display of the official LINE client.
+ */
+export const OFFICIAL_LINE_UIA_CONFIG = {
+  /** Limit of one LineUia request (official-line-uia.md: find request 25 s). */
+  requestTimeoutMs: 25_000,
+  chatWindow: {
+    openTimeoutMs: 10_000, pollMs: 250, verifyItemCount: 30,
+    format: { separator: ', ', unreadCount: /^\d+$/, memberCount: /^\d+人$/, dateLabel: /^(\d{4})年(\d{1,2})月(\d{1,2})日$/, am: '上午', pm: '下午', read: '已讀',
+      reply: '{sender}回覆{quotedSender}的訊息。{quotedSender}的原始訊息：{quotedText}。回覆內容：{text}。' },
+  },
+  expectation: { scanLimit: 20, recentTextMessages: 5, plainTextPageSize: 100, plainTextMaxPages: 20, listGroupFlag: { direct: false, group: true } as Readonly<Record<string, boolean>> },
+} as const;
+
+/**
+ * Configuration of the official LINE send flow. The values are the assembly values of LineBridge (src/main/index.ts SEND_CONFIG); the
+ * components take them as configuration. The approval wait is 600 s; the MCP waits are 605 s (server) and 610 s (stdio bridge).
+ */
+export const OFFICIAL_LINE_SEND_CONFIG = {
+  /** Limit of one LineUia request of the send flow (official-line-uia.md: send, state, set_text, send_enter, text check_result, foreground 30 s). */
+  requestTimeoutMs: 30_000,
+  /** Limit of one LineUia request of paste_image, send_file and the media check_result (40 s). */
+  mediaRequestTimeoutMs: 40_000,
+  queue: { minIntervalMs: 1_000, maxIntervalMs: 5_000, skipAfterFailure: true },
+  /** No item of official_line_send starts after 1380 s since the call began. The transport limits are 1500 s (server) and 1505 s (stdio bridge). */
+  callDeadlineMs: 1_380_000,
+  approval: { timeoutMs: 600_000, storeTimeoutMs: 10_000 },
+  sendAction: { fillTimeoutMs: 1_500, fillPollMs: 100, idleMs: 1_500, idleWaitMs: 10_000 },
+  resultCheck: { timeoutMs: 5_000, pollMs: 250, settleMs: 1_500 },
+  imagePaste: { timeoutMs: 3_000, pollMs: 100, idleMs: 1_500, idleWaitMs: 10_000 },
+  fileDialog: { dialogTimeoutMs: 5_000, pollMs: 50 },
+  mediaResultCheck: { timeoutMs: 15_000, pollMs: 250, settleMs: 1_500, imageAlertWatchMs: 3_000, fileAlertWatchMs: 12_000 },
+} as const;
+
+/**
+ * Configuration of the official LINE delete flow (assembly values of LineBridge src/main/index.ts SEND_CONFIG: deleteAction, deleteRequestTimeoutMs,
+ * deleteLookup). Only a community can take a delete. The approval wait, the queue and the call deadline are the values of the send flow.
+ */
+export const OFFICIAL_LINE_DELETE_CONFIG = {
+  /** Limit of one LineUia request of the delete flow (60 s). */
+  requestTimeoutMs: 60_000,
+  deleteAction: { maxQueryChars: 100 },
+  lookup: { pageSize: 100, maxPages: 10 },
+  permission: { deletableChatTypes: ['community'] as const },
+} as const;
+
+/** One lock for every operation that drives the official LINE client: the find flow and every item of the send flow take this same lock. */
+const officialLineUiaLock = createUiaLock();
+
+/** The operation frame around the official LINE window. `setAlert(true)` is the red state of the key steps (fill text to Enter, paste, file dialog). */
+export interface OfficialLineOperationFrame {
+  start(): void;
+  setAlert(alert: boolean): void;
+  stop(): void;
+}
+
+/**
+ * The approval broker of the official LINE control, created with the facade (null without the local client). The desktop settings page
+ * decides approvals through the UI service of the facade; this variable only gives tests and the assembly a read access.
+ */
+let officialLineApprovalBroker: ApprovalBroker | null = null;
+export function currentOfficialLineApprovalBroker(): ApprovalBroker | null { return officialLineApprovalBroker; }
+
+/**
+ * The call wiring of the facade (null without the local client). `apply(true)` starts the call feature and `apply(false)` stops it;
+ * the settings page calls it after it writes `official_line_call_enabled`.
+ */
+let currentCallWiring: OfficialLineCallWiring | null = null;
+export function currentOfficialLineCallWiring(): OfficialLineCallWiring | null { return currentCallWiring; }
 
 export function resolveMcpLocalClientBridgePath(appPath: string, packaged: boolean): string {
   const root = packaged ? appPath.replace(/app\.asar(?:\\|\/)?$/, 'app.asar.unpacked') : appPath;
@@ -536,6 +641,9 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
   type ExternalImportProgress = NonNullable<import('@line-agent/contracts').LineAccountSummary['externalImportProgress']>;
   const externalImportProgress = new Map<string, ExternalImportProgress>();
   let externalImportOwner: { accountId: string; abort: AbortController; task?: Promise<unknown> } | null = null;
+  // In-memory marker: the reader of the current monitor run completed its verification for this account (set in onReady; cleared at run start, end, failure and abort).
+  const externalReaderReadyAccounts = new Set<string>();
+  const externalReaderReady = { set: (accountId: string) => { externalReaderReadyAccounts.add(accountId); }, clear: (accountId: string) => { externalReaderReadyAccounts.delete(accountId); } };
   /**
    * One retry timer for the external monitor. It starts again after a transient failure only.
    * The retry reads local official LINE data through the existing reader and sends nothing to LINE servers.
@@ -585,6 +693,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
   let mcpHttpServer!: McpHttpServer;
   let mcpLocalClients!: McpLocalClients;
   let stopMcpService: () => Promise<void> = async () => undefined;
+  let stopOfficialLineCall: () => Promise<void> = async () => undefined;
   let stopMcpHttpServer: () => Promise<void> = async () => undefined;
   let stopAcpBots: () => Promise<void> = async () => undefined;
   let agentService!: AgentService;
@@ -659,7 +768,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
       () => unsubscribeBinding?.(), () => unsubscribeRestartBinding?.(), () => unsubscribeModeChange?.(),
     ]);
     const earlyOwners = await Promise.allSettled([
-      stopAcpBots, stopMcpHttpServer, stopMcpService, stopLineSend, stopAgentService, stopDelivery, stopDownloadBridge,
+      stopAcpBots, stopMcpHttpServer, stopOfficialLineCall, stopMcpService, stopLineSend, stopAgentService, stopDelivery, stopDownloadBridge,
       stopAttachmentService, stopAttachmentStorageService, stopLineMedia, stopPreview, stopAttachmentOpen, stopPublishSnapshot, stopContentReprojection,
     ].map((cleanup) => Promise.resolve().then(cleanup)));
     earlyErrors.push(...earlyOwners.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map((result) => result.reason));
@@ -1184,7 +1293,207 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     onOAuthDeleted: agentExtensions.revokeDeleted,
     locale: options.locale ?? 'en', onError: (error) => { options.audit?.failure(diagnosticFailure('agent', 'execute', error)); } });
   notifyOAuthLoginRequired = (name) => agentMcpRegistration.notifyLoginRequired(name);
+  // Official LINE control (commercial module): the assembly point creates every implementation; the module components do not import each other.
+  // Without the app path (a test facade) no UIA resource root exists, and the tool is never offered.
+  // The settings page service of the official LINE control (renderer IPC only). Null without the module: the tab is then hidden.
+  let officialLineUiService: OfficialLineUiService | null = null;
+  let officialLineCallWiring: OfficialLineCallWiring | null = null;
+  const officialLineControl = options.mcpLocalClientAppPath ? (() => {
+    const resourceRoot = resolveOfficialLineUiaResourceRoot(options.mcpLocalClientAppPath, options.mcpLocalClientPackaged === true);
+    const uiaClient = createUiaClient({ resourceRoot, timeoutMs: OFFICIAL_LINE_UIA_CONFIG.requestTimeoutMs });
+    const store = new OfficialLineControlRepository(options.pool);
+    // (b) The monitor of this account runs now: its live stage is `monitoring`, its task owns the run, and the reader of this run completed
+    // its verification (the ready marker; the stage is set before the reader verifies). (a) The durable rows say the verified source and the first import are complete.
+    const isAccountVerified = async (accountId: string): Promise<boolean> => {
+      const owner = externalImportOwner;
+      if (externalImportProgress.get(accountId)?.stage !== 'monitoring' || owner?.accountId !== accountId || owner.abort.signal.aborted) return false;
+      if (!externalReaderReadyAccounts.has(accountId)) return false;
+      return externalMonitor.isOfficialControlSourceVerified(accountId);
+    };
+    // The OpenAI key and the downloads of the call voice service: one object each, shared by the voice service and the settings page.
+    const voiceKey = options.secretStore && options.voiceDirectory ? new OpenAiVoiceKey(options.secretStore) : null;
+    const voiceDownloads = options.secretStore && options.voiceDirectory ? new VoiceDownloads(options.voiceDirectory) : null;
+    // No download job runs yet: the leftover `.partial` files of an earlier run go now.
+    void voiceDownloads?.initialize().catch(() => undefined);
+    // Official LINE call: off until the setting `official_line_call_enabled` is true (read once after the MCP service exists).
+    officialLineCallWiring = createOfficialLineCallWiring({
+      pool: options.pool, uiaResourceRoot: resourceRoot,
+      mediaResourceRoot: resolveOfficialLineMediaResourceRoot(options.mcpLocalClientAppPath, options.mcpLocalClientPackaged === true),
+      store, isAccountVerified, isClosing: () => runtime.isClosing(),
+      // The call voice service: the OpenAI key, the downloaded speech program, the persona and the Agent of the local route.
+      ...(voiceKey && voiceDownloads ? { voice: {
+        key: voiceKey,
+        downloads: voiceDownloads,
+        persona: async () => (await readGlobalPersona(settings)).description,
+        agent: {
+          runner: options.agent,
+          provider: () => resolveDefaultProvider(settings),
+          account: async () => quotaAccount('claude'),
+          workspacePath: async () => { const dir = path.join(await workspace.current(), 'call-voice'); await mkdir(dir, { recursive: true }); return dir; },
+        },
+      } } : {}),
+      // The operational audit has failure events only: a bounded machine slug (codes only; never a title, chat id, token, audio or image).
+      // The detail is the slug with the safe code of the error; a slug that is not bounded loses its trailing parts, never its code part.
+      onFailure: (slug, error) => {
+        const detail = callFailureDetail(slug, error === undefined ? undefined : diagnosticFailure('mcp', 'execute', error).detail, DIAGNOSTIC_DETAIL_PATTERN);
+        options.audit?.failure({ ...diagnosticFailure('mcp', 'execute'), ...(detail ? { detail } : {}) });
+      },
+    });
+    currentCallWiring = officialLineCallWiring;
+    // One limiter for the whole module: a find call and a send call count against the same window.
+    const rateLimiter = new SlidingWindowRateLimiter(DEFAULT_RATE_LIMIT);
+    const expectationConfig = { ...OFFICIAL_LINE_UIA_CONFIG.expectation, verifyItemCount: OFFICIAL_LINE_UIA_CONFIG.chatWindow.verifyItemCount };
+    const findDeps: FindChatDeps = {
+      store, isAccountVerified,
+      rateLimiter, lock: officialLineUiaLock,
+      environment: createEnvironmentChecker(uiaClient), finder: createChatWindowFinder(uiaClient, OFFICIAL_LINE_UIA_CONFIG.chatWindow),
+      config: { expectation: expectationConfig, permission: {} },
+      // The operational audit has failure and fixed-action events only, so a failed step is logged with a bounded machine slug as detail
+      // (stage, code, cause, route, searchCode, elapsed ms; never a title, chat id or message text). A step that succeeds is not logged.
+      onStep: (step) => {
+        if (step.ok) return;
+        const detail = ['official_line_find', step.stage, step.code, step.cause, step.route, step.searchCode, `${step.elapsedMs}ms`]
+          .filter((part): part is string => typeof part === 'string' && part.length > 0).join(':');
+        options.audit?.failure({ ...diagnosticFailure('mcp', 'execute'), ...(DIAGNOSTIC_DETAIL_PATTERN.test(detail) ? { detail } : {}) });
+      },
+    };
+    // Send flow. Two UIA clients (the request limits differ: 30 s and 40 s); the find client above keeps its 25 s limit.
+    const sendClient = createUiaClient({ resourceRoot, timeoutMs: OFFICIAL_LINE_SEND_CONFIG.requestTimeoutMs });
+    const mediaClient = createUiaClient({ resourceRoot, timeoutMs: OFFICIAL_LINE_SEND_CONFIG.mediaRequestTimeoutMs });
+    const textChecker = createResultChecker(sendClient, OFFICIAL_LINE_SEND_CONFIG.resultCheck, OFFICIAL_LINE_SEND_CONFIG.mediaResultCheck);
+    const mediaChecker = createResultChecker(mediaClient, OFFICIAL_LINE_SEND_CONFIG.resultCheck, OFFICIAL_LINE_SEND_CONFIG.mediaResultCheck);
+    const approvalBrokerOfficial = createApprovalBroker({ store, config: OFFICIAL_LINE_SEND_CONFIG.approval });
+    officialLineApprovalBroker = approvalBrokerOfficial;
+    // Pending approvals reach the renderer as events with an id and a state only (no message text). A new pending item also shows a desktop notification.
+    approvalBrokerOfficial.onPendingSendCreated((view) => {
+      if (runtime.isClosing()) return;
+      options.publish?.({ type: 'officialLinePendingCreated', pendingId: view.id });
+      try { options.notifyOfficialLinePending?.(); } catch (error) { options.audit?.failure(diagnosticFailure('mcp', 'publish', error)); }
+    });
+    approvalBrokerOfficial.onPendingSendDecided((decided) => {
+      if (!runtime.isClosing()) options.publish?.({ type: 'officialLinePendingDecided', pendingId: decided.id, state: decided.state });
+    });
+    // The operation frame: shown while an item drives the official LINE client (the dispatchers call the hooks; they do not know Electron).
+    const windowReader = createLineWindowReader(sendClient);
+    const operationFrame = options.createOfficialLineOperationFrame?.({ readWindows: (signal) => windowReader.read(signal) });
+    const frameHooks = operationFrame ? { onOperationStart: () => operationFrame.start(), onOperationEnd: () => operationFrame.stop() } : {};
+    // The key steps (fill text to Enter, paste, file dialog) show the frame in red, as in LineBridge. A frame error never changes a result.
+    const baseSendAction = createSendAction(sendClient, OFFICIAL_LINE_SEND_CONFIG.sendAction);
+    const baseImagePaster = createImagePaster(mediaClient, OFFICIAL_LINE_SEND_CONFIG.imagePaste);
+    const baseFileSender = createFileDialogSender(mediaClient, OFFICIAL_LINE_SEND_CONFIG.fileDialog);
+    const alertOff = (): void => { try { operationFrame?.setAlert(false); } catch { /* the frame is only a reminder */ } };
+    const alertOn = (): void => { try { operationFrame?.setAlert(true); } catch { /* the frame is only a reminder */ } };
+    const sendAction: typeof baseSendAction = !operationFrame ? baseSendAction : {
+      ...baseSendAction,
+      fillText: async (...args) => { alertOn(); const filled = await baseSendAction.fillText(...args); if (!filled.ok) alertOff(); return filled; },
+      pressEnter: async (...args) => { try { return await baseSendAction.pressEnter(...args); } finally { alertOff(); } },
+      pressImageEnter: async (...args) => { try { return await baseSendAction.pressImageEnter(...args); } finally { alertOff(); } },
+    };
+    const imagePaster: typeof baseImagePaster = !operationFrame ? baseImagePaster : {
+      ...baseImagePaster,
+      pasteImage: async (...args) => { alertOn(); const pasted = await baseImagePaster.pasteImage(...args); if (!pasted.ok) alertOff(); return pasted; },
+    };
+    const fileSender: typeof baseFileSender = !operationFrame ? baseFileSender : {
+      ...baseFileSender,
+      sendFile: async (...args) => { alertOn(); try { return await baseFileSender.sendFile(...args); } finally { alertOff(); } },
+    };
+    // The send log writer. A row that is written tells the log view to read again.
+    const baseLogger = createSendLogger(store);
+    const officialLogger: typeof baseLogger = {
+      record: async (entry) => {
+        const written = await baseLogger.record(entry);
+        if (written.ok && !runtime.isClosing()) options.publish?.({ type: 'officialLineSendLogged' });
+        return written;
+      },
+    };
+    // Rows that stayed pending in an earlier run have no waiting call: they expire at start.
+    void approvalBrokerOfficial.expireOrphans().catch((error: unknown) => { options.audit?.failure(diagnosticFailure('mcp', 'cleanup', error)); });
+    // One queue for the module: a send and a delete never drive the official LINE client at the same time.
+    const officialQueue = createSendQueue(OFFICIAL_LINE_SEND_CONFIG.queue);
+    const sendDeps: SendItemsDeps = {
+      store, isAccountVerified, rateLimiter, lock: officialLineUiaLock,
+      queue: officialQueue, approval: approvalBrokerOfficial, logger: officialLogger, ...frameHooks,
+      newCallId: () => randomUUID(),
+      inspectFile: (filePath) => checkSendFile(filePath, { ...DEFAULT_SEND_FILE_CHECK_CONFIG, protectedRoots: options.officialLineProtectedRoots ?? [] }),
+      recheck: createSendRecheck(store, {}),
+      environment: createEnvironmentChecker(sendClient), finder: createChatWindowFinder(sendClient, OFFICIAL_LINE_UIA_CONFIG.chatWindow),
+      stateChecker: createStateChecker(sendClient), sendAction,
+      resultChecker: { check: (...args) => textChecker.check(...args), checkMedia: (...args) => mediaChecker.checkMedia(...args) },
+      imagePaster, fileSender,
+      config: { expectation: expectationConfig, permission: {}, callDeadlineMs: OFFICIAL_LINE_SEND_CONFIG.callDeadlineMs },
+      // An item that ends failed or unknown writes one operational audit row (bounded machine slug; never a title, path or text).
+      onItemFailure: (info) => {
+        const detail = ['official_line_send', info.kind, info.state, info.code, info.cause].filter((part): part is string => typeof part === 'string' && part.length > 0).join(':');
+        options.audit?.failure({ ...diagnosticFailure('mcp', 'execute'), ...(DIAGNOSTIC_DETAIL_PATTERN.test(detail) ? { detail } : {}) });
+      },
+    };
+    // Delete flow. The delete action has its own UIA client with the delete limit (60 s); the environment check and the chat finder use the send
+    // client (30 s) as in LineBridge. The queue, the lock, the approval broker and the rate limiter are the same objects as the send flow uses.
+    const deleteClient = createUiaClient({ resourceRoot, timeoutMs: OFFICIAL_LINE_DELETE_CONFIG.requestTimeoutMs });
+    const deleteDeps: DeleteMessageDeps = {
+      store, isAccountVerified, rateLimiter, lock: officialLineUiaLock, queue: officialQueue, approval: approvalBrokerOfficial, logger: officialLogger, ...frameHooks,
+      newCallId: () => randomUUID(),
+      recheck: createSendRecheck(store, OFFICIAL_LINE_DELETE_CONFIG.permission, 'delete'),
+      environment: createEnvironmentChecker(sendClient), finder: createChatWindowFinder(sendClient, OFFICIAL_LINE_UIA_CONFIG.chatWindow),
+      deleteAction: createDeleteAction(deleteClient, OFFICIAL_LINE_DELETE_CONFIG.deleteAction),
+      config: { lookup: { ...OFFICIAL_LINE_DELETE_CONFIG.lookup, expectation: expectationConfig, format: OFFICIAL_LINE_UIA_CONFIG.chatWindow.format },
+        permission: OFFICIAL_LINE_DELETE_CONFIG.permission, callDeadlineMs: OFFICIAL_LINE_SEND_CONFIG.callDeadlineMs },
+      // An item that ends failed or unknown writes one operational audit row (codes only; never a title, a message id or a text).
+      onItemFailure: (info) => {
+        const detail = ['official_line_delete', info.state, info.code, info.cause].filter((part): part is string => typeof part === 'string' && part.length > 0).join(':');
+        options.audit?.failure({ ...diagnosticFailure('mcp', 'execute'), ...(DIAGNOSTIC_DETAIL_PATTERN.test(detail) ? { detail } : {}) });
+      },
+    };
+    // The desktop settings page service. The environment check uses the send client (30 s) and the one UIA lock of the module.
+    officialLineUiService = createOfficialLineUiService({
+      store, broker: approvalBrokerOfficial, isAccountVerified, environment: createEnvironmentChecker(sendClient), lock: officialLineUiaLock,
+      sendLogLimit: OFFICIAL_LINE_SEND_LOG_LIMIT, sendLogFilteredLimit: OFFICIAL_LINE_SEND_LOG_FILTERED_LIMIT,
+      // The call settings. The device list and the device test use the same media program folder as the call wiring (`dist/line-media/v1`) and the
+      // test time of the call configuration. A new media client is created for each request: it holds no process between requests.
+      call: (() => {
+        const calls = new OfficialLineCallRepository(options.pool);
+        const mediaRoot = resolveOfficialLineMediaResourceRoot(options.mcpLocalClientAppPath, options.mcpLocalClientPackaged === true);
+        const media = () => createMediaClient({ resourceRoot: mediaRoot });
+        return {
+          store: calls,
+          applyEnabled: async (on: boolean) => { await officialLineCallWiring?.apply(on); },
+          listDevices: () => media().listDevices(),
+          testDevice: (id: string) => media().level(id, CALL_CONFIG.mediaLevelMs),
+        };
+      })(),
+      // The call voice service settings: the repository of the call settings, the shared key and download objects, and the media program for the
+      // voice list and the output test. They exist only when the voice service exists.
+      ...(voiceKey && voiceDownloads ? { voice: (() => {
+        const calls = new OfficialLineCallRepository(options.pool);
+        const mediaRoot = resolveOfficialLineMediaResourceRoot(options.mcpLocalClientAppPath, options.mcpLocalClientPackaged === true);
+        const media = () => createMediaClient({ resourceRoot: mediaRoot });
+        return {
+          settings: { getVoiceSettings: () => calls.getVoiceSettings(),
+            setVoiceSetting: (name: VoiceSettingName, value: string | number) => calls.setVoiceSetting(name, value as never) },
+          key: voiceKey, downloads: voiceDownloads,
+          listVoices: () => media().listVoicesResult(),
+          playText: (voice: string, deviceId: string) => playVoiceTest(media(), voice, deviceId, OFFICIAL_LINE_VOICE_TEST_TEXT),
+          onVoiceChanged: () => { officialLineCallWiring?.verifyVoiceModel(); },
+          callActive: () => officialLineCallWiring?.callActive() ?? false,
+        };
+      })() } : {}),
+      // A written change of a level, of the default level, of the stop switch or of a call setting: one operational audit row, codes only (levels,
+      // a switch state and the Primary Admin account id; no chat id, no title, no device id). The audit row has no field for a chat.
+      onSettingChanged: (change, accountId) => {
+        options.audit?.observed('official_line_setting_change', { initiator: 'user', requestId: settingChangeCode(change), reasonCode: 'operator_action', resultCode: 'allowed',
+          ...(accountId ? { accountId } : {}) });
+      },
+    });
+    return {
+      findChat: (request: FindChatRequest, signal: AbortSignal) => findChat(findDeps, request, signal),
+      sendItems: (request: SendItemsRequest, signal: AbortSignal) => sendItems(sendDeps, request, signal),
+      deleteMessage: (request: DeleteMessageRequest, signal: AbortSignal) => deleteMessage(deleteDeps, request, signal),
+    };
+  })() : undefined;
   mcpService = new McpService({ pool: options.pool, tokens: mcpTokens, messages, approvalBroker, lineSend: agentLineSend, mcpExtensions: agentMcpRegistration,
+    ...(officialLineControl ? { officialLineControl } : {}),
+    // The call service exists only while the call feature is on; the MCP layer reads this property for each list and each call.
+    get officialLineCall() { return officialLineCallWiring?.tools; },
     agentMemory: { checkpoint: (jobId) => checkpoint.request(jobId), duplicateThreshold: memoryDuplicateThreshold, vectorMinMargin: memoryVectorMinMargin, ...(memoryEmbedder ? { embedder: memoryEmbedder } : {}) }, schedules: agentSchedules, tasks: new AgentTaskRepository(options.pool), chatFolders: attachmentStorageService,
     ...(codexAssist ? { codexAssist } : {}),
     ...(options.trashItem ? { deleteFiles: { writableFolders: (jobId: string) => agentJobEnvironment.writableFolders(jobId), trash: options.trashItem } } : {}),
@@ -1223,18 +1532,34 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
   // Pending approvals settle (cancelled → deny) before MCP admission closes.
   stopMcpService = onceCleanup(async () => { await approvalBroker.close(); await mcpService.shutdown(); });
   startupCleanup.add(stopMcpService);
+  // The call feature stops (watcher, capture, stream server) when the app quits; it starts now when the setting is on.
+  if (officialLineCallWiring) {
+    const callWiring = officialLineCallWiring;
+    // The stop is in the normal shutdown list (`owners`) and in the early owners of the unwind path; `startupCleanup.add` covers a failed start.
+    stopOfficialLineCall = onceCleanup(async () => {
+      if (currentCallWiring === callWiring) currentCallWiring = null;
+      // The voice downloads that the settings page started stop first (the download folder is not used after the quit).
+      officialLineUiService?.stopVoice();
+      await callWiring.shutdown();
+    });
+    startupCleanup.add(stopOfficialLineCall);
+    void callWiring.initialize();
+  }
   mcpHttpServer = new McpHttpServer(mcpService, { unref: true,
     onDiagnostic: () => options.audit?.failure(diagnosticFailure('mcp', 'response')),
     ...(options.mcpHttpPort === undefined ? {} : { port: options.mcpHttpPort }) });
   const userProfile = process.env.USERPROFILE ?? homedir();
   const appData = process.env.APPDATA ?? path.join(userProfile, 'AppData', 'Roaming');
+  const sourceExecPath = options.mcpLocalClientExecPath ?? process.execPath;
+  const sourceBridgePath = options.mcpLocalClientBridgePath ?? (options.mcpLocalClientAppPath
+    ? resolveMcpLocalClientBridgePath(options.mcpLocalClientAppPath, options.mcpLocalClientPackaged === true)
+    : path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-stdio-bridge.js'));
   mcpLocalClients = new McpLocalClients({
     claudeConfigPath: options.mcpLocalClientPaths?.claudeDesktop ?? path.join(appData, 'Claude', 'claude_desktop_config.json'),
     codexConfigPath: options.mcpLocalClientPaths?.codex ?? path.join(process.env.CODEX_HOME ?? path.join(userProfile, '.codex'), 'config.toml'),
-    execPath: options.mcpLocalClientExecPath ?? process.execPath,
-    bridgePath: options.mcpLocalClientBridgePath ?? (options.mcpLocalClientAppPath
-      ? resolveMcpLocalClientBridgePath(options.mcpLocalClientAppPath, options.mcpLocalClientPackaged === true)
-      : path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-stdio-bridge.js')),
+    bridge: options.mcpLocalClientBridge
+      ? new McpBridgeInstall({ root: options.mcpLocalClientBridge.root, runtimeVersion: options.mcpLocalClientBridge.runtimeVersion, sourceExecPath, sourceBridgePath })
+      : { ensure: async () => ({ command: sourceExecPath, bridgePath: sourceBridgePath }), removeOldRuntimes: async () => undefined },
     getPort: () => mcpHttpServer.status().port });
   // Register before bind so even a failed listen is unwound.
   stopMcpHttpServer = onceCleanup(() => mcpHttpServer.shutdown());
@@ -1738,6 +2063,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     attachmentOpenService = new AttachmentOpenService({ root: options.attachmentRoot, integrity: attachmentIntegrity,
       onDiagnostic: (diagnostic, identity) => options.audit?.failure(diagnostic, identity),
       authority: createRepositoryPreviewAuthority(messages), openPath: options.openAttachmentPath,
+      ...(options.showItemInFolder ? { showItemInFolder: options.showItemInFolder } : {}),
       viewImage: (attachmentId, requester) => previewService?.open(attachmentId, requester) ?? Promise.resolve(false) });
     stopAttachmentOpen = onceCleanup(() => attachmentOpenService?.shutdown());
     startupCleanup.add(stopAttachmentOpen);
@@ -1745,6 +2071,13 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
   lineMedia = new LineMediaService({
     onDiagnostic: (diagnostic, identity) => options.audit?.failure(diagnostic, identity),
     ...(options.mediaCacheRoot ? { cacheRoot: options.mediaCacheRoot } : {}),
+    // An avatar of a SYSTEM_LOGIN account is fetched only while that account is logged in and ready. Other sources keep their behavior.
+    allowRemote: async ({ accountId, asset }) => {
+      if (asset || !accountId) return true;
+      if ((await accounts.resolveCapabilities(accountId))?.connectionMode !== 'SYSTEM_LOGIN') return true;
+      const binding = await options.workers.binding(accountId);
+      return !!binding && lineService.isAuthenticatedReady(binding);
+    },
     loadAttachment: async (key, attachmentId, signal) => previewService?.readImage(attachmentId, key, { senderId: 0 }, 8 * 1024 * 1024, signal) ?? null,
     loadAlbumPhoto: async (key, albumId, photoId, signal) => chatResources.readSavedAlbumPhoto(key, albumId, photoId, signal),
   });
@@ -2250,6 +2583,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     binding: (accountId) => options.workers.binding(accountId),
     waitModeAck: (accountId, mode, timeoutMs) => options.workers.waitModeAck(accountId, mode, timeoutMs),
     send: sendLineCommand,
+    isAuthenticatedReady: (binding) => lineService.isAuthenticatedReady(binding),
   }, canWriteLine, (diagnostic, identity) => options.audit?.failure(diagnostic, identity), redactLineText, outputGate);
   // A delivery claim (`pending` → `sending`) before the interrupted-state recovery would be reset to `unknown`: the service waits for the restart gate.
   delivery.closeGate();
@@ -2476,7 +2810,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
   const { beginExternalImport, resumeExternalMonitorOnStartup } = createExternalMonitorRun({
     options, runtime, accounts, externalMonitor, supervisor, loginAttempts, externalImportProgress, failure, accepted, track,
     ensureOfficialSnapshotImporter, externalAdminAuthorized, clearMonitorRetry, scheduleMonitorRetry, recordExternalMonitorDiagnostic,
-    requestMonitorDispatch, todoJudge,
+    requestMonitorDispatch, todoJudge, externalReaderReady,
     queueNewExternalAttachments, collectNewExternalAttachmentsLocally, sweepRecoveredExternalAttachments, queueBridgeIdentityProof,
     resetMonitorRetryDelay: () => { monitorRetryDelayMs = MONITOR_RETRY_INITIAL_MS; },
     officialImporterFailure: () => officialImporterFailure,
@@ -2614,7 +2948,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
       if (request.type === 'revealAttachment') return { type: request.type, requestId: request.requestId, ok: true, revealed: false };
       if (request.type === 'subscribeEvents') return accepted(request.requestId);
       if (isMcpPermissionsRequest(request)) return await handleMcpPermissionsRequest(request, {
-        permissionRepository, workspace, chatFolders, friendWhitelist, approvalBroker, messages, publishExecutionPolicyChanged, options, failure,
+        permissionRepository, workspace, chatFolders, friendWhitelist, approvalBroker, messages, accounts, publishExecutionPolicyChanged, options, failure,
         mcpService: () => mcpService,
         mcpHttpServer: () => mcpHttpServer,
         mcpLocalClients: () => mcpLocalClients,
@@ -2630,6 +2964,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
       if (isScheduleRequest(request)) return await handleScheduleRequest(request, { agentSchedules, failure });
       if (isAcpBotRequest(request)) return await handleAcpBotRequest(request, { acpBots, failure });
       if (isCommunityGrantRequest(request)) return await handleCommunityGrantRequest(request, { communityGrants, failure });
+      if (isOfficialLineControlRequest(request)) return await handleOfficialLineControlRequest(request, { service: () => officialLineUiService, failure });
       return failure(requestId, 'UNSUPPORTED_REQUEST', '此操作尚未支援。');
     } catch (error) { return mapDispatchError(error, { requestId, requestType: request.type, signal, audit: options.audit, failure }); }
   }
@@ -2673,6 +3008,10 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     async openAttachment(attachmentId, senderId = -1) {
       if (runtime.isClosing())return false;
       return attachmentOpenService?.open(attachmentId, { senderId }) ?? false;
+    },
+    async revealAttachment(attachmentId, senderId = -1) {
+      if (runtime.isClosing())return false;
+      return attachmentOpenService?.showInFolder(attachmentId, { senderId }) ?? false;
     },
     async openStoredAttachmentsFolder(key) {
       if (runtime.isClosing())return false;
@@ -2735,7 +3074,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
           () => lineService.shutdownIngress(), () => permissionCommands.close(), () => extensionCommands.close(), () => options.agent.shutdown(),
           stopAgentService,
           stopAcpBots,
-          stopDelivery, stopLineSend, stopAttachmentService, stopAttachmentStorageService, stopMcpHttpServer, stopMcpService, stopDownloadBridge,
+          stopDelivery, stopLineSend, stopAttachmentService, stopAttachmentStorageService, stopMcpHttpServer, stopOfficialLineCall, stopMcpService, stopDownloadBridge,
         ].map((cleanup) => Promise.resolve().then(cleanup)));
         // Grace phase: errors are not collected here. The owner errors are collected after the worker shutdown. The final cleanup reports the room effect errors.
         // The room effects drain after the owners and the in-flight work ended, because these can add room effects.
@@ -2781,6 +3120,8 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
   }
   await options.beforeMcpListen?.();
   await mcpHttpServer.start();
+  // The refresh runs in the background, so a large runtime copy never delays the start-up.
+  if (options.mcpLocalClientBridge) void mcpLocalClients.refreshClaudeDesktopEntry().catch((error: unknown) => options.audit?.failure(diagnosticFailure('mcp', 'persist', error)));
   // ACP bots: the MCP listener is bound, so a bot process can get its MCP URL. A failure here never stops the start-up.
   await acpBots.start().catch((error: unknown) => options.audit?.failure(diagnosticFailure('agent', 'execute', error)));
   // The restart gate: pending-turn recovery, the restart settle, the Session recovery. After the last step succeeded it opens the job claims
@@ -2837,6 +3178,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     .finally(() => { if (!runtime.isClosing()) options.publish?.({ type: 'agentExtensionsChanged' }); });
   return { ...facade,
     openAttachment: (...args) => admitted(() => facade.openAttachment!(...args), { operation: 'attachment' }),
+    revealAttachment: (...args) => admitted(() => facade.revealAttachment!(...args), { operation: 'attachment' }),
     openStoredAttachmentsFolder: (...args) => admitted(() => facade.openStoredAttachmentsFolder!(...args), { operation: 'attachment', identity: { accountId: args[0].accountId } }),
     listMessages: (...args) => admitted(() => facade.listMessages(...args), { operation: 'ipc', identity: { accountId: args[0].accountId } }),
     listChatNotes: (...args) => admitted(() => chatResources.listNotes(...args), { operation: 'note_list', identity: { accountId: args[0].accountId } }),

@@ -17,7 +17,7 @@ const MIME_SIGNATURES = [
 ] as const;
 type ImageMime = typeof MIME_SIGNATURES[number]['mimeType'];
 type ImmutableAsset = { kind: 'sticker'; stickerId: string; animated: boolean } | { kind: 'sticon'; productId: string; sticonId: string; animated: boolean };
-type MediaSource = { type: 'remote'; url: string; asset?: ImmutableAsset } | { type: 'attachment'; key: ConversationKey; attachmentId: string }
+type MediaSource = { type: 'remote'; url: string; asset?: ImmutableAsset; accountId?: string } | { type: 'attachment'; key: ConversationKey; attachmentId: string }
   | { type: 'albumPhoto'; key: ConversationKey; albumId: string; photoId: string };
 type RemoteFlight = { promise: Promise<MediaBytes | null>; controller: AbortController; waiters: number };
 type MediaBytes = { bytes: Uint8Array; mimeType: string };
@@ -35,6 +35,8 @@ type Options = {
   maxAttachmentStreams?: number;
   cacheFileSystem?: { open?: typeof open; writeFile?: typeof writeFile; rename?: typeof rename };
   onRemoteEnqueued?: (url: string) => void;
+  /** Decides whether a remote fetch may send a request. When it returns false only the disk cache is served. */
+  allowRemote?: (source: { url: string; accountId?: string; asset?: ImmutableAsset }) => boolean | Promise<boolean>;
 };
 export type LineMediaSource = MediaSource;
 
@@ -89,10 +91,13 @@ export class LineMediaService {
   readonly #writeCacheFile: typeof writeFile;
   readonly #renameCacheFile: typeof rename;
   readonly #onRemoteEnqueued?: Options['onRemoteEnqueued'];
+  readonly #allowRemote?: Options['allowRemote'];
   #activeRemote = 0;
   readonly #remoteWaiters: Array<{ resolve: (value: (() => void) | null) => void; signal?: AbortSignal; abort?: () => void }> = [];
   readonly #remoteFlights = new Map<string, RemoteFlight>();
   readonly #negativeAnimated = new Map<string, number>();
+  /** URLs that answered 404 (not found): no new request for one hour. */
+  readonly #negativeNotFound = new Map<string, number>();
   #activeAttachments = 0;
   readonly #attachmentWaiters: Array<{ resolve: (release: (() => void) | null) => void; signal?: AbortSignal; abort?: () => void }> = [];
   readonly #activeReads = new Set<AbortController>();
@@ -115,15 +120,17 @@ export class LineMediaService {
     this.#writeCacheFile = options.cacheFileSystem?.writeFile ?? writeFile;
     this.#renameCacheFile = options.cacheFileSystem?.rename ?? rename;
     this.#onRemoteEnqueued = options.onRemoteEnqueued;
+    this.#allowRemote = options.allowRemote;
   }
 
-  avatarSource(url: string): MediaSource | null {
-    return isAllowedRemote(url) ? { type: 'remote', url } : null;
+  avatarSource(url: string, accountId?: string): MediaSource | null {
+    return isAllowedRemote(url) ? { type: 'remote', url, ...(accountId === undefined ? {} : { accountId }) } : null;
   }
 
   async invalidateAvatar(url: string): Promise<void> {
     if (!isAllowedRemote(url)) return;
     const key = createHash('sha256').update(new URL(url).href).digest('hex');
+    this.#negativeNotFound.delete(key);
     const flight = this.#remoteFlights.get(key);
     if (flight) flight.controller.abort(new Error('LINE avatar was refreshed'));
     await Promise.all([rm(path.join(this.#cacheRoot, `${key}.img`), { force: true }),
@@ -163,7 +170,7 @@ export class LineMediaService {
     let media: MediaBytes | null;
     try {
       media = source.type === 'remote'
-        ? await this.#readRemote(source.url, controller.signal, source.asset)
+        ? await this.#readRemote(source.url, controller.signal, source.asset, source.accountId)
         : await this.#readAttachment(source, controller.signal);
     } catch { media = null; }
     signal?.removeEventListener('abort', abort);
@@ -182,36 +189,37 @@ export class LineMediaService {
     this.#shutdown = true;
     this.#shutdownController.abort(new Error('LINE media shutdown'));
     this.#negativeAnimated.clear();
+    this.#negativeNotFound.clear();
     for (const flight of this.#remoteFlights.values()) flight.controller.abort(new Error('LINE media shutdown'));
     for (const waiter of this.#remoteWaiters.splice(0)) { waiter.signal?.removeEventListener('abort', waiter.abort!); waiter.resolve(null); }
     for (const waiter of this.#attachmentWaiters.splice(0)) { waiter.signal?.removeEventListener('abort', waiter.abort!); waiter.resolve(null); }
     for (const read of this.#activeReads) read.abort(new Error('LINE media shutdown'));
   }
 
-  async #readRemote(start: string, signal?: AbortSignal, asset?: ImmutableAsset): Promise<MediaBytes | null> {
+  async #readRemote(start: string, signal?: AbortSignal, asset?: ImmutableAsset, accountId?: string): Promise<MediaBytes | null> {
     if (this.#shutdown || signal?.aborted) return null;
     const key = createHash('sha256').update(new URL(start).href).digest('hex');
     this.#purgeExpiring(this.#negativeAnimated);
     if (asset?.animated && this.#negativeAnimated.has(key)) {
       const staticUrl = assetUrl(asset, false);
-      return await this.#readRemote(staticUrl, signal, { ...asset, animated: false });
+      return await this.#readRemote(staticUrl, signal, { ...asset, animated: false }, accountId);
     }
-    return await this.#flight(start, asset, key, signal);
+    return await this.#flight(start, asset, key, signal, accountId);
   }
 
-  #flight(start: string, asset: ImmutableAsset | undefined, key: string, signal?: AbortSignal): Promise<MediaBytes | null> {
+  #flight(start: string, asset: ImmutableAsset | undefined, key: string, signal?: AbortSignal, accountId?: string): Promise<MediaBytes | null> {
     if (this.#shutdown || signal?.aborted) return Promise.resolve(null);
     let flight = this.#remoteFlights.get(key);
     if (!flight) {
       const controller = new AbortController();
       const created: RemoteFlight = { controller, waiters: 0, promise: Promise.resolve(null) };
-      created.promise = this.#fetchAndCache(start, asset, key, controller.signal).then(async (media) => {
+      created.promise = this.#fetchAndCache(start, asset, key, controller.signal, accountId).then(async (media) => {
         if (!media && asset?.animated && !controller.signal.aborted) {
           this.#negativeAnimated.set(key, this.#now() + 10 * 60_000);
           while (this.#negativeAnimated.size > 512) this.#negativeAnimated.delete(this.#negativeAnimated.keys().next().value!);
           const staticUrl = assetUrl(asset, false);
           const fallbackKey = createHash('sha256').update(staticUrl).digest('hex');
-          return await this.#flight(staticUrl, { ...asset, animated: false }, fallbackKey, controller.signal);
+          return await this.#flight(staticUrl, { ...asset, animated: false }, fallbackKey, controller.signal, accountId);
         }
         if (media && asset?.animated) this.#negativeAnimated.delete(key);
         return media;
@@ -251,7 +259,7 @@ export class LineMediaService {
     else this.#activeRemote--;
   }
 
-  async #fetchAndCache(start: string, asset: ImmutableAsset | undefined, key: string, signal?: AbortSignal): Promise<MediaBytes | null> {
+  async #fetchAndCache(start: string, asset: ImmutableAsset | undefined, key: string, signal?: AbortSignal, accountId?: string): Promise<MediaBytes | null> {
     if (signal?.aborted || this.#shutdown) return null;
     const release = await this.#acquireRemote(start, signal);
     if (!release) return null;
@@ -260,6 +268,14 @@ export class LineMediaService {
       if (asset || this.#now() - cached.fetchedAt <= 7 * 86400_000) { release(); return cached.media; }
     }
     if (signal?.aborted || this.#shutdown) { release(); return cached?.media ?? null; }
+    // The gate of the facade (for example the LINE login is not ready): the disk cache is all that is served, and no request is sent.
+    let remoteAllowed = true;
+    if (this.#allowRemote) {
+      try { remoteAllowed = await this.#allowRemote({ url: start, ...(accountId === undefined ? {} : { accountId }), ...(asset ? { asset } : {}) }); }
+      catch { remoteAllowed = false; }
+    }
+    this.#purgeExpiring(this.#negativeNotFound);
+    if (!remoteAllowed || this.#negativeNotFound.has(key) || signal?.aborted || this.#shutdown) { release(); return cached?.media ?? null; }
     const requestController = new AbortController();
     const correlationId = randomUUID();
     const relay = () => requestController.abort(signal?.reason ?? this.#shutdownController.signal.reason);
@@ -283,6 +299,12 @@ export class LineMediaService {
           const location = response.headers.get('location'); await this.#awaitRemoteCleanup(response.body?.cancel().catch(() => undefined), deadlineAt);
           if (!location || redirects === 2) return cached?.media ?? null;
           current = new URL(location, current).href; continue;
+        }
+        if (response.status === 404) {
+          // Not found is a normal result (for example an animated sticker that does not exist): no diagnostic, and no new request for one hour.
+          this.#negativeNotFound.set(key, this.#now() + 60 * 60_000);
+          while (this.#negativeNotFound.size > 512) this.#negativeNotFound.delete(this.#negativeNotFound.keys().next().value!);
+          await this.#awaitRemoteCleanup(response.body?.cancel().catch(() => undefined), deadlineAt); return cached?.media ?? null;
         }
         if (!response.ok || !response.body) {
           try { this.#onDiagnostic?.({ operation: 'attachment', stage: 'download', category: !response.ok ? 'transport_failed' : 'invalid_response', recovery: 'retry', outcome: 'failed', statusCode: response.status }, { correlationId }); } catch { /* observer only */ }

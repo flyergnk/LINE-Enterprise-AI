@@ -72,6 +72,10 @@ import { todoHandler } from './mcp/tools/todo.js';
 import { forwardToSessionHandler } from './mcp/tools/forward-to-session.js';
 import { readMessageAttachmentHandler } from './mcp/tools/read-message-attachment.js';
 import { codexAssistHandler } from './mcp/tools/codex-assist.js';
+import { officialLineDeleteMessageHandler, officialLineFindChatHandler, officialLineSendHandler } from './mcp/tools/official-line-control.js';
+import { officialLineCallHandler } from './mcp/tools/official-line-call.js';
+import { externalOfficialLineCallHandler } from './mcp/external/official-line-call.js';
+import { externalOfficialLineDeleteMessageHandler, externalOfficialLineFindHandler, externalOfficialLineSendHandler } from './mcp/external/official-line-control.js';
 import { taskHandler } from './mcp/tools/task.js';
 import { deleteFilesHandler } from './mcp/tools/delete-files.js';
 import { saveMessageAttachmentHandler } from './mcp/tools/save-message-attachment.js';
@@ -154,11 +158,13 @@ export class McpService {
   private readonly internalTools = createInternalToolTable([
     roomHistoryHandler, summaryGuideHandler, chatRulesHandler, notesHandler, todoHandler,
     forwardToSessionHandler, readMessageAttachmentHandler, codexAssistHandler, taskHandler, deleteFilesHandler, saveMessageAttachmentHandler, chatFolderHandler,
-    sendHandler, replyPlanHandler, workerHandler, memoryHandler, scheduleHandler, mcpExtensionHandler,
+    sendHandler, replyPlanHandler, workerHandler, memoryHandler, scheduleHandler, mcpExtensionHandler, officialLineFindChatHandler, officialLineSendHandler,
+    officialLineDeleteMessageHandler, officialLineCallHandler,
   ]);
   private readonly externalTools = createExternalToolTable([
     externalChatNotesHandler, externalTodoListHandler, externalSendHandler, externalSessionsHandler, externalReadMessageAttachmentHandler, externalScheduleHandler,
-    externalAcpBotsHandler,
+    externalAcpBotsHandler, externalOfficialLineFindHandler, externalOfficialLineSendHandler,
+    externalOfficialLineDeleteMessageHandler, externalOfficialLineCallHandler,
   ]);
   readonly internalCapabilities: InternalMcpCapabilityRegistry;
 

@@ -5,7 +5,7 @@ import { diagnosticFailure, type SafeDiagnostic } from '@line-agent/contracts';
 import { DesktopReadRequestSchema, DesktopReadResultSchema } from '../desktop-protocol.js';
 
 type Sender = { senderId: number; url: string };
-type IpcFacade = Pick<DesktopServiceFacade, 'dispatch'> & Partial<Pick<DesktopServiceFacade, 'openAttachment' | 'downloadAttachment' | 'openStoredAttachmentsFolder'>>;
+type IpcFacade = Pick<DesktopServiceFacade, 'dispatch'> & Partial<Pick<DesktopServiceFacade, 'openAttachment' | 'revealAttachment' | 'downloadAttachment' | 'openStoredAttachmentsFolder'>>;
 const RESOURCE_REQUEST_TYPES = new Set(['listChatNotes', 'getChatNote', 'listChatAlbums', 'listChatAlbumPhotos', 'downloadChatAlbumPhoto', 'openChatAlbum', 'openReadableChatAlbumFolder']);
 const MAX_ACTIVE_CHAT_RESOURCE_REQUESTS = 32;
 type AdapterOptions = { webContentsId: number; rendererUrl: string; service?: IpcFacade; resolveService?: () => IpcFacade;
@@ -60,6 +60,7 @@ export function createIpcAdapter(options: AdapterOptions) {
       }
     }
     if (parsed.data.type === 'openAttachment' && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parsed.data.attachmentId)) return fail('INVALID_ATTACHMENT_ID', 'Attachment ID must be UUID');
+    if (parsed.data.type === 'revealAttachment' && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parsed.data.attachmentId)) return fail('INVALID_ATTACHMENT_ID', 'Attachment ID must be UUID');
     if (parsed.data.type === 'downloadAttachment' && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parsed.data.attachmentId)) return fail('INVALID_ATTACHMENT_ID', 'Attachment ID must be UUID');
     let resourceSignal: AbortSignal | undefined;
     try {
@@ -70,6 +71,10 @@ export function createIpcAdapter(options: AdapterOptions) {
       if (parsed.data.type === 'openAttachment') {
         if (!service.openAttachment) return fail('SERVICE_UNAVAILABLE', 'Attachment service unavailable');
         return { type: 'openAttachment', requestId, ok: true, opened: await service.openAttachment(parsed.data.attachmentId, sender.senderId) };
+      }
+      if (parsed.data.type === 'revealAttachment') {
+        if (!service.revealAttachment) return fail('SERVICE_UNAVAILABLE', 'Attachment service unavailable');
+        return { type: 'revealAttachment', requestId, ok: true, revealed: await service.revealAttachment(parsed.data.attachmentId, sender.senderId) };
       }
       if (parsed.data.type === 'openStoredAttachmentsFolder') {
         if (!service.openStoredAttachmentsFolder) return fail('SERVICE_UNAVAILABLE', 'Attachment service unavailable');

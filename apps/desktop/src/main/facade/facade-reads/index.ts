@@ -111,7 +111,8 @@ export function createFacadeReads(deps: FacadeReadsDeps): Pick<DesktopServiceFac
           [target.accountId, target.chatType, target.chatId, target.memberId]);
       }
       const picturePath = result.rows[0]?.picture_path;
-      return serve(picturePath ? lineMedia().avatarSource(picturePath) : null);
+      // The account of the target goes with the source, so the facade gate can hold the request until that account is logged in.
+      return serve(picturePath ? lineMedia().avatarSource(picturePath, target.accountId) : null);
     },
     async listMessages(key, cursor, limit, exactMessageId) {
       const page = exactMessageId

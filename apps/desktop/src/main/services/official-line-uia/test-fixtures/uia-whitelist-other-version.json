@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "notes": "T5.1 test fixture: a whitelist that does not list the measured LINE version (26.6.0.4004). Used by tests/unit/uia-line-uia.test.ts and by the test-computer step for the 'unknown version is refused' acceptance item.",
+  "processName": "LINE",
+  "versions": {
+    "99.0.0.1": {
+      "measured": "fake version for tests",
+      "mainWindowClass": "AllInOneWindow",
+      "chatWindowClass": "ChatWindow",
+      "chatsTab": "^AllInOneWindow/.*/MainChatPanel$",
+      "chatListItem": { "chain": "^AllInOneWindow/.*/MainChatPanel/LcListView/_$", "controlType": "Button" },
+      "chatTitleBar": { "chain": "^(AllInOneWindow|ChatWindow)/.*/ChatMessagePanel/LcWidget$", "pathRegex": "/ChatMessagePanel\\[\\d+\\]/LcWidget\\[0\\]$" },
+      "chatTitleButtonClass": "LcButton",
+      "filterButton": { "chain": "^AllInOneWindow/LcTitleBar/TabBar/LcScrollArea/QWidget/LcWidget/TabButton/LcCheckBox$" },
+      "filterAllName": "全部",
+      "draftInput": { "chain": "^AllInOneWindow/.*/ChatMessagePanel/.*/MessageInputPanel/LcWidget/AutoSuggestTextArea$" },
+      "inputBox": { "chain": "^(AllInOneWindow|ChatWindow)/.*/ChatMessagePanel/.*/MessageInputPanel/LcWidget/AutoSuggestTextArea$", "controlType": "Edit" },
+      "chatKind": { "class": "LcImage", "oneToOne": "撥號", "group": "開始通話" },
+      "messageList": { "chain": "^(AllInOneWindow|ChatWindow)/.*/ChatMessagePanel/.*/ChatMessageView/LcWidget/LcListView$" },
+      "messageItem": { "chain": "^(AllInOneWindow|ChatWindow)/.*/ChatMessagePanel/.*/ChatMessageView/LcWidget/LcListView/_$", "controlType": "Text" },
+      "sendFileButton": { "chain": "^(AllInOneWindow|ChatWindow)/.*/ChatMessagePanel/.*/MessageInputPanel/LcWidget/LcButton$", "controlType": "Button", "sameClassIndex": 0 },
+      "sendFileName": "傳送檔案",
+      "alertWindow": { "chain": "^(AllInOneWindow|ChatWindow)/AlertWindow$" },
+      "imageDraftValue": "￼\n",
+      "fileDialog": { "class": "#32770", "title": "開啟", "openId": 1, "cancelId": 2, "fileNameId": 1148, "openText": "開啟(&O)", "cancelText": "取消" },
+      "nameFormat": { "separator": ", ", "unreadCount": "^(\\d+)$", "memberCount": "^(\\d+)人$", "timeLabel": "^(上午|下午) \\d{1,2}:\\d{2}$", "readLabel": "^已讀( \\d+)?$" },
+      "chatTypes": { "direct": "personal", "group": "group", "room": "group", "community": "community", "thread": "community" },
+      "chatTypeKinds": { "personal": { "listMemberCount": null, "listTrailingFields": 0 }, "group": { "listMemberCount": "^(\\d+)人$", "listTrailingFields": 0 }, "community": { "listMemberCount": "^(\\d+)$", "listTrailingFields": 1, "listMemberFirst": true } },
+      "checkpoints": [
+        {
+          "id": "CH-01", "window": "main", "appliesIf": null,
+          "select": { "chain": "^AllInOneWindow$" },
+          "expect": { "count": 1, "controlType": "Window", "patternsInclude": ["WindowPattern"] }
+        }
+      ]
+    }
+  }
+}

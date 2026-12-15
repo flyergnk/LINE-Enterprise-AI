@@ -77,6 +77,7 @@ export class AttachmentOpenService {
   readonly #rootIno: number;
   readonly #authority: PreviewAuthority;
   readonly #openPath: (file: string) => Promise<string>;
+  readonly #showItemInFolder: ((file: string) => void) | undefined;
   readonly #viewImage: ((attachmentId: string, requester: PreviewRequester) => Promise<boolean>) | undefined;
   readonly #afterAcquire: (() => Promise<void>) | undefined;
   readonly #onDiagnostic: ((diagnostic: SafeDiagnostic, identity?: import('@line-agent/contracts').DiagnosticIdentity) => void) | undefined;
@@ -87,6 +88,8 @@ export class AttachmentOpenService {
   #active = 0;
 
   constructor(options: { root: string; authority: PreviewAuthority; openPath(file: string): Promise<string>;
+    /** Opens Explorer at the folder of the file and selects it. */
+    showItemInFolder?: (file: string) => void;
     /** Opens the in-app viewer. Used for image files whose stored name has no image extension. */
     viewImage?(attachmentId: string, requester: PreviewRequester): Promise<boolean>; afterAcquire?: () => Promise<void>;
     /** Repairs a ready row whose file failed the integrity check. */
@@ -99,6 +102,7 @@ export class AttachmentOpenService {
     this.#root = configuredRoot; this.#rootDev = rootInfo.dev; this.#rootIno = rootInfo.ino;
     this.#authority = options.authority;
     this.#openPath = options.openPath;
+    this.#showItemInFolder = options.showItemInFolder;
     this.#viewImage = options.viewImage;
     this.#afterAcquire = options.afterAcquire;
     this.#onDiagnostic = options.onDiagnostic;
@@ -118,6 +122,38 @@ export class AttachmentOpenService {
     })
       .finally(() => { this.#active--; this.#cancelSubscribers.delete(cancel); });
     return Promise.race([operation, cancelled]).finally(() => this.#cancelSubscribers.delete(cancel));
+  }
+
+  /** Shows a ready file in its folder. The same record and path checks as open apply. The bytes are not hashed. */
+  async showInFolder(attachmentId: string, requester: PreviewRequester): Promise<boolean> {
+    if (this.#closed || !this.#showItemInFolder || !UUID.test(attachmentId)
+      || !Number.isSafeInteger(requester.senderId) || requester.senderId < 0) return false;
+    let source: HeldSource | null = null;
+    try {
+      const record = await this.#authority.lookup(attachmentId, requester);
+      if (this.#closed || !validRecord(record, attachmentId)) return false;
+      try { source = await this.#acquire(record.relativePath); }
+      catch (error) {
+        if (!isMissingFileError(error)) throw error;
+        return false;
+      }
+      if (this.#closed || !source) return false;
+      const launchPath = source.launchPath;
+      this.#handles.delete(source.handle);
+      await closeQuietly(source.handle);
+      source = null;
+      if (this.#closed) return false;
+      this.#showItemInFolder(launchPath);
+      return true;
+    } catch (error) {
+      if (!this.#closed) try { this.#onDiagnostic?.(diagnosticFailure('attachment', 'read', error), { requestId: attachmentId, correlationId: randomUUID() }); } catch { /* observer only */ }
+      return false;
+    } finally {
+      if (source) {
+        this.#handles.delete(source.handle);
+        await closeQuietly(source.handle);
+      }
+    }
   }
 
   inventory(): { active: number; handles: number; cancellationSubscribers: number } {

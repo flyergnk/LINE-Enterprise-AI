@@ -5,6 +5,8 @@ asar: true
 compression: maximum
 asarUnpack:
   - dist/js-external-reader/**/*
+  - dist/line-uia/**/*
+  - dist/line-media/**/*
   - dist/mcp-stdio-bridge.js
 npmRebuild: false
 afterPack: ./scripts/verify-packaged-updater.mjs

@@ -1,5 +1,5 @@
 import { McpDomainError } from '@line-agent/database';
-import type { DiagnosticIdentity, SafeDiagnostic } from '@line-agent/contracts';
+import { diagnosticFailure, type DiagnosticIdentity, type SafeDiagnostic } from '@line-agent/contracts';
 
 const SUPPORTED_MCP_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'] as const;
 export function negotiateMcpProtocol(requested: unknown): string {
@@ -98,7 +98,8 @@ export function mapErrorToJsonRpc(
       };
     }
   }
-  try { onDiagnostic?.({ operation: 'mcp', stage: 'execute', category: 'unknown', recovery: 'retry', outcome: 'failed' }, identity); }
+  // The safe detail (code or name, fingerprint, throw site) keeps the cause. The exception text never leaves diagnosticFailure.
+  try { onDiagnostic?.(diagnosticFailure('mcp', 'execute', error), identity); }
   catch { /* Diagnostics cannot affect the response or disclose the exception. */ }
   return {
     httpStatus: 500,

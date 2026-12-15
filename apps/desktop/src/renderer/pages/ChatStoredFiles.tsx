@@ -6,10 +6,10 @@ import { useDesktopLocale } from '../desktop-i18n.js';
 
 const PAGE_SIZE = 50;
 const COPY = {
-  en: { button: 'Open saved files', title: 'Saved files', close: 'Close', all: 'All', name: 'Name', type: 'Type', size: 'Size', date: 'Message date', open: 'Open', openNamed: 'Open {name}', loading: 'Loading…', empty: 'No saved files in this chat.', error: 'Unable to load saved files.', openError: 'Unable to open this file.', openFolder: 'Open folder', openFolderError: 'Unable to open the folder.', more: 'Load more', retry: 'Retry' },
-  'zh-TW': { button: '開啟已儲存檔案', title: '已儲存檔案', close: '關閉', all: '全部', name: '檔名', type: '類型', size: '大小', date: '訊息日期', open: '開啟', openNamed: '開啟 {name}', loading: '載入中…', empty: '此聊天室沒有已儲存的檔案。', error: '無法載入已儲存檔案。', openError: '無法開啟此檔案。', openFolder: '開啟資料夾', openFolderError: '無法開啟資料夾。', more: '載入更多', retry: '重試' },
-  ja: { button: '保存済みファイルを開く', title: '保存済みファイル', close: '閉じる', all: 'すべて', name: '名前', type: '種類', size: 'サイズ', date: 'メッセージ日時', open: '開く', openNamed: '{name} を開く', loading: '読み込み中…', empty: 'このチャットに保存済みファイルはありません。', error: '保存済みファイルを読み込めません。', openError: 'このファイルを開けません。', openFolder: 'フォルダーを開く', openFolderError: 'フォルダーを開けません。', more: 'さらに読み込む', retry: '再試行' },
-  ko: { button: '저장된 파일 열기', title: '저장된 파일', close: '닫기', all: '전체', name: '이름', type: '유형', size: '크기', date: '메시지 날짜', open: '열기', openNamed: '{name} 열기', loading: '불러오는 중…', empty: '이 채팅에 저장된 파일이 없습니다.', error: '저장된 파일을 불러올 수 없습니다.', openError: '이 파일을 열 수 없습니다.', openFolder: '폴더 열기', openFolderError: '폴더를 열 수 없습니다.', more: '더 불러오기', retry: '다시 시도' },
+  en: { button: 'Open saved files', title: 'Saved files', close: 'Close', all: 'All', name: 'Name', type: 'Type', size: 'Size', date: 'Message date', open: 'Open', openNamed: 'Open {name}', loading: 'Loading…', empty: 'No saved files in this chat.', error: 'Unable to load saved files.', openError: 'Unable to open this file.', showInFolder: 'Show in folder', showInFolderNamed: 'Show {name} in folder', showInFolderError: 'Unable to show this file in its folder.', openFolder: 'Open folder', openFolderError: 'Unable to open the folder.', more: 'Load more', retry: 'Retry' },
+  'zh-TW': { button: '開啟已儲存檔案', title: '已儲存檔案', close: '關閉', all: '全部', name: '檔名', type: '類型', size: '大小', date: '訊息日期', open: '開啟', openNamed: '開啟 {name}', loading: '載入中…', empty: '此聊天室沒有已儲存的檔案。', error: '無法載入已儲存檔案。', openError: '無法開啟此檔案。', showInFolder: '開啟檔案位置', showInFolderNamed: '開啟 {name} 的檔案位置', showInFolderError: '無法開啟此檔案的位置。', openFolder: '開啟資料夾', openFolderError: '無法開啟資料夾。', more: '載入更多', retry: '重試' },
+  ja: { button: '保存済みファイルを開く', title: '保存済みファイル', close: '閉じる', all: 'すべて', name: '名前', type: '種類', size: 'サイズ', date: 'メッセージ日時', open: '開く', openNamed: '{name} を開く', loading: '読み込み中…', empty: 'このチャットに保存済みファイルはありません。', error: '保存済みファイルを読み込めません。', openError: 'このファイルを開けません。', showInFolder: 'ファイルの場所を開く', showInFolderNamed: '{name} の場所を開く', showInFolderError: 'このファイルの場所を開けません。', openFolder: 'フォルダーを開く', openFolderError: 'フォルダーを開けません。', more: 'さらに読み込む', retry: '再試行' },
+  ko: { button: '저장된 파일 열기', title: '저장된 파일', close: '닫기', all: '전체', name: '이름', type: '유형', size: '크기', date: '메시지 날짜', open: '열기', openNamed: '{name} 열기', loading: '불러오는 중…', empty: '이 채팅에 저장된 파일이 없습니다.', error: '저장된 파일을 불러올 수 없습니다.', openError: '이 파일을 열 수 없습니다.', showInFolder: '파일 위치 열기', showInFolderNamed: '{name} 위치 열기', showInFolderError: '이 파일의 위치를 열 수 없습니다.', openFolder: '폴더 열기', openFolderError: '폴더를 열 수 없습니다.', more: '더 불러오기', retry: '다시 시도' },
 } as const;
 type LoadState = 'idle' | 'loading' | 'ready' | 'error';
 const routeId = (key: ConversationKey) => JSON.stringify([key.accountId, key.chatType, key.chatId]);
@@ -38,6 +38,7 @@ export function ChatStoredFiles({ api, route }: { api: DesktopApi; route: Conver
   const [state, setState] = useState<LoadState>('idle');
   const [loadingMore, setLoadingMore] = useState(false);
   const [openFailure, setOpenFailure] = useState(false);
+  const [showFailure, setShowFailure] = useState(false);
   const [folderFailure, setFolderFailure] = useState(false);
   const [retryCursor, setRetryCursor] = useState<string | null>(null);
   const [senders, setSenders] = useState<StoredAttachmentSender[]>([]);
@@ -47,7 +48,7 @@ export function ChatStoredFiles({ api, route }: { api: DesktopApi; route: Conver
     ++generation.current;
     openRef.current = false;
     setIsOpen(false);
-    setItems([]); setCursor(null); setState('idle'); setLoadingMore(false); setOpenFailure(false); setFolderFailure(false); setRetryCursor(null);
+    setItems([]); setCursor(null); setState('idle'); setLoadingMore(false); setOpenFailure(false); setShowFailure(false); setFolderFailure(false); setRetryCursor(null);
     setSenders([]); setSenderId(null);
     return () => { ++generation.current; openRef.current = false; };
   }, [currentRouteId]);
@@ -91,7 +92,7 @@ export function ChatStoredFiles({ api, route }: { api: DesktopApi; route: Conver
   function open() {
     const requestGeneration = ++generation.current;
     openRef.current = true;
-    setIsOpen(true); setItems([]); setCursor(null); setOpenFailure(false); setFolderFailure(false); setRetryCursor(null);
+    setIsOpen(true); setItems([]); setCursor(null); setOpenFailure(false); setShowFailure(false); setFolderFailure(false); setRetryCursor(null);
     setSenders([]); setSenderId(null);
     void load(null, requestGeneration, null);
     if (route.chatType !== 'direct') void loadSenders(requestGeneration);
@@ -108,14 +109,14 @@ export function ChatStoredFiles({ api, route }: { api: DesktopApi; route: Conver
   function selectSender(next: string | null) {
     if (next === senderId) return;
     const requestGeneration = ++generation.current;
-    setSenderId(next); setItems([]); setCursor(null); setOpenFailure(false); setRetryCursor(null); setLoadingMore(false);
+    setSenderId(next); setItems([]); setCursor(null); setOpenFailure(false); setShowFailure(false); setRetryCursor(null); setLoadingMore(false);
     void load(null, requestGeneration, next);
   }
 
   function close() {
     openRef.current = false;
     ++generation.current;
-    setIsOpen(false); setState('idle'); setItems([]); setCursor(null); setLoadingMore(false); setOpenFailure(false); setFolderFailure(false); setRetryCursor(null);
+    setIsOpen(false); setState('idle'); setItems([]); setCursor(null); setLoadingMore(false); setOpenFailure(false); setShowFailure(false); setFolderFailure(false); setRetryCursor(null);
     setSenders([]); setSenderId(null);
     trigger.current?.focus();
   }
@@ -128,6 +129,17 @@ export function ChatStoredFiles({ api, route }: { api: DesktopApi; route: Conver
       if (requestGeneration === generation.current && openRef.current && requestRouteId === currentRouteIdRef.current) setOpenFailure(false);
     } catch {
       if (requestGeneration === generation.current && openRef.current && requestRouteId === currentRouteIdRef.current) setOpenFailure(true);
+    }
+  }
+
+  async function showInFolder(attachmentId: string) {
+    const requestGeneration = generation.current;
+    const requestRouteId = currentRouteId;
+    try {
+      if (!await api.revealAttachment(attachmentId)) throw new Error('show in folder failed');
+      if (requestGeneration === generation.current && openRef.current && requestRouteId === currentRouteIdRef.current) setShowFailure(false);
+    } catch {
+      if (requestGeneration === generation.current && openRef.current && requestRouteId === currentRouteIdRef.current) setShowFailure(true);
     }
   }
 
@@ -159,9 +171,10 @@ export function ChatStoredFiles({ api, route }: { api: DesktopApi; route: Conver
           {state === 'error' && <div className="chat-resources-state" role="alert"><p>{copy.error}</p><button type="button" onClick={() => void load(retryCursor)}>{copy.retry}</button></div>}
           {state === 'ready' && items.length === 0 && <p className="chat-resources-state muted">{copy.empty}</p>}
           {items.length > 0 && <div className="stored-files-table-wrap"><table className="stored-files-table"><thead><tr><th scope="col">{copy.date}</th><th scope="col">{copy.type}</th><th scope="col">{copy.size}</th><th scope="col">{copy.name}</th><th scope="col" /></tr></thead>
-            <tbody>{items.map((item) => <tr key={item.attachmentId}><td>{new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(item.occurredAt))}</td><td>{item.mimeType || item.kind}</td><td>{fileSize(item.sizeBytes, locale)}</td><td>{item.name}</td><td><button type="button" aria-label={copy.openNamed.replace('{name}', item.name)} title={item.name} onClick={() => void openFile(item.attachmentId)}>{copy.open}</button></td></tr>)}</tbody>
+            <tbody>{items.map((item) => <tr key={item.attachmentId}><td>{new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(item.occurredAt))}</td><td>{item.mimeType || item.kind}</td><td>{fileSize(item.sizeBytes, locale)}</td><td>{item.name}</td><td><button type="button" aria-label={copy.openNamed.replace('{name}', item.name)} title={item.name} onClick={() => void openFile(item.attachmentId)}>{copy.open}</button><button type="button" className="stored-files-secondary-action" aria-label={copy.showInFolderNamed.replace('{name}', item.name)} title={item.name} onClick={() => void showInFolder(item.attachmentId)}>{copy.showInFolder}</button></td></tr>)}</tbody>
           </table></div>}
           {openFailure && <p role="alert">{copy.openError}</p>}
+          {showFailure && <p role="alert">{copy.showInFolderError}</p>}
           {folderFailure && <p role="alert">{copy.openFolderError}</p>}
           {state === 'ready' && cursor !== null && <button type="button" className="chat-resources-more" disabled={loadingMore} onClick={() => void load(cursor)}>{loadingMore ? copy.loading : copy.more}</button>}
         </div>

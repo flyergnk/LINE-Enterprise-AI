@@ -1,0 +1,118 @@
+{
+  "schema": 1,
+  "notes": "F3 version whitelist for LineUia.exe. chain = ClassNames from the top-level window joined by '/', empty ClassName written as '_' (same rule as uia-survey/tools/check.ps1). path = ClassName[sibling index] joined by '/'. Checkpoints are the subset of uia-survey/tools/checkpoints.json critical items used by implemented components (T5.1: CH-01..CH-04, SP-03, SP-04; T5.3: CH-05, SP-05 input box). T6.3: sendFileButton, alertWindow, imageDraftValue and fileDialog come from the T6.1/T6.2 measurements (docs/reference/file-send-experiments.md; fileDialog texts measured 2026-12-08 on the test computer). T6-01..T6-05 come from uia-survey/tools/checkpoints.json and apply only while a file dialog or an AlertWindow is open (T6-05: minCount 1, the measured paste-format popup has 2 buttons but the oversize alert has 1). T8.2: filterAllName, chatKind, sendFileName take one string or a list of the LINE UI language variants (zh-TW, en, ja, ko; any one matches); memberCount, timeLabel, readLabel regexes cover the four languages. Measured 2026-12-08 on the test computer (X:/0000_ArchApp/LineBridge-S/uia-survey/26.6.0.4004/names-by-language.md); chains, ClassNames and checkpoints are the same in all four languages; the file dialog follows the Windows language, not LINE's. The 'Read N' variants for en/ja/ko were not measured. splitDateLabel: the English chat list date 'December 8, 2026' contains the separator, so the last two fields are joined when they match it.",
+  "processName": "LINE",
+  "versions": {
+    "26.6.0.4004": {
+      "measured": "2026-12-08 test computer, X:/0000_ArchApp/LineBridge-S/uia-survey/26.6.0.4004",
+      "mainWindowClass": "AllInOneWindow",
+      "chatWindowClass": "ChatWindow",
+      "chatsTab": "^AllInOneWindow/.*/MainChatPanel$",
+      "chatListItem": { "chain": "^AllInOneWindow/.*/MainChatPanel/LcListView/_$", "controlType": "Button" },
+      "chatTitleBar": { "chain": "^(AllInOneWindow|ChatWindow)/.*/ChatMessagePanel/LcWidget$", "pathRegex": "/ChatMessagePanel\\[\\d+\\]/LcWidget\\[0\\]$" },
+      "chatTitleButtonClass": "LcButton",
+      "filterButton": { "chain": "^AllInOneWindow/LcTitleBar/TabBar/LcScrollArea/QWidget/LcWidget/TabButton/LcCheckBox$" },
+      "filterAllName": ["全部", "All", "すべて", "전체"],
+      "draftInput": { "chain": "^AllInOneWindow/.*/ChatMessagePanel/.*/MessageInputPanel/LcWidget/AutoSuggestTextArea$" },
+      "inputBox": { "chain": "^(AllInOneWindow|ChatWindow)/.*/ChatMessagePanel/.*/MessageInputPanel/LcWidget/AutoSuggestTextArea$", "controlType": "Edit" },
+      "chatKind": { "class": "LcImage", "oneToOne": ["撥號", "Call", "発信", "통화"], "group": ["開始通話", "Start a call", "音声通話・ビデオ通話", "음성/영상통화"] },
+      "messageList": { "chain": "^(AllInOneWindow|ChatWindow)/.*/ChatMessagePanel/.*/ChatMessageView/LcWidget/LcListView$" },
+      "messageItem": { "chain": "^(AllInOneWindow|ChatWindow)/.*/ChatMessagePanel/.*/ChatMessageView/LcWidget/LcListView/_$", "controlType": "Text" },
+      "nameFormat": { "separator": ", ", "unreadCount": "^(\\d+)$", "memberCount": "^(\\d+)(?:人| people|명)$", "timeLabel": "^(?:(?:上午|下午|午前|午後|오전|오후) \\d{1,2}:\\d{2}|\\d{1,2}:\\d{2} (?:AM|PM))$", "readLabel": "^(?:已讀|Read|既読|읽음)( \\d+)?$", "splitDateLabel": "^(?:January|February|March|April|May|June|July|August|September|October|November|December) \\d{1,2}, \\d{4}$", "dateSeparator": "^(?:\\d{4}年\\d{1,2}月\\d{1,2}日|\\d{4}년 \\d{1,2}월 \\d{1,2}일|(?:January|February|March|April|May|June|July|August|September|October|November|December) \\d{1,2}, \\d{4})$" },
+      "chatTypes": { "direct": "personal", "group": "group", "room": "group", "community": "community", "thread": "community" },
+      "chatTypeKinds": {
+        "personal": { "listMemberCount": null, "listTrailingFields": 0 },
+        "group": { "listMemberCount": "^(\\d+)(?:人| people|명)$", "listTrailingFields": 0 },
+        "community": { "listMemberCount": "^(\\d{1,3}(?:,\\d{3})+|\\d+)$", "listTrailingFields": 1, "listMemberFirst": true, "titleNoCallButton": true }
+      },
+      "sendFileButton": { "chain": "^(AllInOneWindow|ChatWindow)/.*/ChatMessagePanel/.*/MessageInputPanel/LcWidget/LcButton$", "controlType": "Button", "sameClassIndex": 0 },
+      "sendFileName": ["傳送檔案", "Send file", "ファイル送信", "파일 전송"],
+      "alertWindow": { "chain": "^(AllInOneWindow|ChatWindow)/AlertWindow$" },
+      "imageDraftValue": "￼\n",
+      "inputMenu": { "class": "LcContextMenu", "itemClass": "LcContextMenuItem", "paste": ["貼上"] },
+      "messageDelete": { "menuClass": "LcContextMenu", "menuItemClass": "LcCheckableContextMenuItem", "delete": ["刪除"], "unsend": ["收回"], "report": ["檢舉"], "dialogClass": "ButtonDialogWindow", "buttonClass": "LcButton", "allMembers": ["全員的訊息記錄"], "alertTextClass": "LcText", "alertTextContains": ["所有成員"], "confirm": ["確定"], "searchPanelClass": "ChatMessagePanel", "searchButton": ["搜尋聊天"], "searchBoxClass": "LcTextField", "searchClose": ["關閉搜尋欄位"], "searchNext": ["下一筆"], "searchCounterClass": "LcText", "searchCounter": "^(\\d+)/(\\d+)$" },
+      "call": {
+        "processName": "LineCall",
+        "toastClass": "CallMessageToastWindow_QMLTYPE_4", "groupNotiClass": "GroupCallNotiWindow_QMLTYPE_2",
+        "voiceClass": "VoiceCallWindow", "groupClass": "GroupCallWindow", "videoClass": "VideoCallWindow_QMLTYPE_75",
+        "previewClass": "CallPreviewWindow_QMLTYPE_91", "alertClass": "AlertWindow", "buttonClass": "LcButton",
+        "toastWidth": 304, "videoToastMinHeight": 150, "minButtonSide": 50,
+        "answerPoint": [272, 32], "answerVideoPoint": [272, 36], "declinePoint": [226, 33], "nameRegion": [55, 4, 160, 28],
+        "ocrLanguage": "zh-Hant-TW",
+        "groupVoiceMarker": ["群組語音通話已開始。"], "groupVideoMarker": ["群組視訊通話已開始。"],
+        "joinName": ["加入"], "startName": ["開始"], "endName": ["結束通話", "退出"],
+        "groupCountSuffix": " \\(\\d+\\)$"
+      },
+      "mention": { "list": { "chain": "^(AllInOneWindow|ChatWindow)/.*/ChatMessagePanel/.*/ChatMessageView/UserMentionSuggester/LcListView$" }, "item": { "chain": "^(AllInOneWindow|ChatWindow)/.*/ChatMessagePanel/.*/ChatMessageView/UserMentionSuggester/LcListView/_$", "controlType": "Button" } },
+      "fileDialog": { "class": "#32770", "title": "開啟", "openId": 1, "cancelId": 2, "fileNameId": 1148, "openText": "開啟(&O)", "cancelText": "取消" },
+      "chatSearch": { "box": { "chain": "^AllInOneWindow/.*/MainChatPanel/LcWidget/LcTextField$", "controlType": "Edit" }, "chatsSection": ["聊天"], "messagesSection": ["訊息"], "sectionSuffix": [", 關閉清單"] },
+      "checkpoints": [
+        {
+          "id": "CH-01", "window": "main", "appliesIf": null,
+          "select": { "chain": "^AllInOneWindow$" },
+          "expect": { "count": 1, "controlType": "Window", "patternsInclude": ["WindowPattern"] }
+        },
+        {
+          "id": "CH-02", "window": "main", "appliesIf": "^AllInOneWindow/.*/MainChatPanel$",
+          "select": { "chain": "^AllInOneWindow/.*/MainChatPanel/LcListView$" },
+          "expect": { "count": 1, "controlType": "List", "patternsInclude": ["SelectionPattern"] }
+        },
+        {
+          "id": "CH-03", "window": "main", "appliesIf": "^AllInOneWindow/.*/MainChatPanel$",
+          "select": { "chain": "^AllInOneWindow/.*/MainChatPanel/LcListView/_$" },
+          "expect": { "minCount": 1, "controlType": "Button", "patternsInclude": ["InvokePattern"], "nameNonEmpty": true }
+        },
+        {
+          "id": "CH-04", "window": "main", "appliesIf": "^AllInOneWindow/.*/ChatMessagePanel$",
+          "select": { "chain": "^AllInOneWindow/.*/ChatMessagePanel/LcWidget/LcButton$", "sameClassIndex": 0, "pathRegex": "/ChatMessagePanel\\[\\d+\\]/LcWidget\\[0\\]/LcButton\\[\\d+\\]$" },
+          "expect": { "count": 1, "controlType": "Button" }
+        },
+        {
+          "id": "CH-05", "window": "main", "appliesIf": "^AllInOneWindow/.*/ChatMessagePanel$",
+          "select": { "chain": "^AllInOneWindow/.*/ChatMessagePanel/.*/MessageInputPanel/LcWidget/AutoSuggestTextArea$" },
+          "expect": { "count": 1, "controlType": "Edit" }
+        },
+        {
+          "id": "T6-01", "window": "main", "appliesIf": "^AllInOneWindow/#32770$",
+          "select": { "chain": "^AllInOneWindow/#32770$" },
+          "expect": { "count": 1 }
+        },
+        {
+          "id": "T6-02", "window": "main", "appliesIf": "^AllInOneWindow/#32770$",
+          "select": { "chain": "^AllInOneWindow/#32770/ComboBoxEx32/ComboBox/Edit$" },
+          "expect": { "count": 1, "controlType": "Pane" }
+        },
+        {
+          "id": "T6-03", "window": "main", "appliesIf": "^AllInOneWindow/#32770$",
+          "select": { "chain": "^AllInOneWindow/#32770/Button$" },
+          "expect": { "minCount": 2 }
+        },
+        {
+          "id": "T6-04", "window": "main", "appliesIf": "^AllInOneWindow/#32770/.*/UIItem$",
+          "select": { "chain": "^AllInOneWindow/#32770/.*/UIItem$", "controlType": "ListItem" },
+          "expect": { "minCount": 1, "patternsInclude": ["InvokePattern"] }
+        },
+        {
+          "id": "T6-05", "window": "main", "appliesIf": "^AllInOneWindow/AlertWindow/LcWidget/LcButton$",
+          "select": { "chain": "^AllInOneWindow/AlertWindow/LcWidget/LcButton$" },
+          "expect": { "minCount": 1, "controlType": "Button" }
+        },
+        {
+          "id": "SP-03", "window": "chat", "appliesIf": null,
+          "select": { "chain": "^ChatWindow$" },
+          "expect": { "count": 1, "controlType": "Window", "patternsInclude": ["WindowPattern"] }
+        },
+        {
+          "id": "SP-04", "window": "chat", "appliesIf": "^ChatWindow/.*/ChatMessagePanel$",
+          "select": { "chain": "^ChatWindow/.*/ChatMessagePanel/LcWidget/LcButton$", "sameClassIndex": 0, "pathRegex": "/ChatMessagePanel\\[\\d+\\]/LcWidget\\[0\\]/LcButton\\[\\d+\\]$" },
+          "expect": { "count": 1, "controlType": "Button" }
+        },
+        {
+          "id": "SP-05", "window": "chat", "appliesIf": "^ChatWindow/.*/ChatMessagePanel$",
+          "select": { "chain": "^ChatWindow/.*/MessageInputPanel/LcWidget/AutoSuggestTextArea$" },
+          "expect": { "count": 1, "controlType": "Edit" }
+        }
+      ]
+    }
+  }
+}

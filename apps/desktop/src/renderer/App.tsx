@@ -130,6 +130,8 @@ export function App({ api = window.lineAgent }: { api?: DesktopApi }) {
   const [snapshot, setSnapshot] = useState<AppSnapshot>(empty);
   const [page, setPage] = useState<Page>(readLastPage);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>(readInitialSettingsTab);
+  // Counts the requests to open an official LINE tab, so a request while Settings shows another tab still switches it.
+  const [settingsTabRequest, setSettingsTabRequest] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const [viewAccountId, setViewAccountId] = useState<string | null>(null);
   const [conversationAccountOverrideId, setConversationAccountOverrideId] = useState<string | null>(null);
@@ -232,6 +234,8 @@ export function App({ api = window.lineAgent }: { api?: DesktopApi }) {
           setAllAccountsSearchScope(false); setConversationAccountOverrideId(event.accountId); setSelected(key); setPage('conversations');
         }
       }
+      // A clicked official LINE approval notification: open its Settings tab.
+      if (event.type === 'openOfficialLineSettings') { setSettingsInitialTab(openedTab('officialLine')); setSettingsTabRequest((count) => count + 1); setPage('settings'); }
       if (event.type === 'lineAvatarRefreshed') accountAvatarRefreshed(event.accountId, event.ownMid);
       if (event.type === 'todosChanged') scheduleTodoRefresh();
       if (event.type === 'controlChanged') setSnapshot((current) => ({ ...current, control: event.control }));
@@ -346,7 +350,7 @@ export function App({ api = window.lineAgent }: { api?: DesktopApi }) {
           onOpenChat={(todo) => { const key = keyOf({ accountId: todo.accountId, chatType: todo.chatType, chatId: todo.chatId });
             if (!conversationsRef.current.some((item) => !item.localOnly && keyOf(item) === key)) return;
             setAllAccountsSearchScope(false); setConversationAccountOverrideId(todo.accountId); setSelected(key); setJumpMessageId(todo.sourceMessageId); setPage('conversations'); }} />}
-        {page === 'settings' && <Settings api={api} defaultProvider={snapshot.defaultProvider} providers={snapshot.providers} agentAccountSources={snapshot.agentAccountSources} agentAutoFailoverEnabled={snapshot.agentAutoFailoverEnabled} addFriendBasisEnabled={snapshot.addFriendBasisEnabled === true} accounts={snapshot.accounts} components={snapshot.components} initialTab={settingsInitialTab} live={lineLogin} conversations={snapshot.conversations} jobs={snapshot.jobs} headingRef={heading} onNotice={setToast} onOpenWorkConversation={(key) => { setAllAccountsSearchScope(false); setConversationAccountOverrideId(null); setViewAccountId(key.accountId); setSelected(keyOf(key)); setPage('conversations'); }} />}
+        {page === 'settings' && <Settings api={api} defaultProvider={snapshot.defaultProvider} providers={snapshot.providers} agentAccountSources={snapshot.agentAccountSources} agentAutoFailoverEnabled={snapshot.agentAutoFailoverEnabled} addFriendBasisEnabled={snapshot.addFriendBasisEnabled === true} accounts={snapshot.accounts} components={snapshot.components} initialTab={settingsInitialTab} initialTabRequest={settingsTabRequest} live={lineLogin} conversations={snapshot.conversations} jobs={snapshot.jobs} headingRef={heading} onNotice={setToast} onOpenWorkConversation={(key) => { setAllAccountsSearchScope(false); setConversationAccountOverrideId(null); setViewAccountId(key.accountId); setSelected(keyOf(key)); setPage('conversations'); }} />}
       </main>
     </div>
     {toast && <div role="status" className="system-toast">{generatedMessageText(toast)}</div>}

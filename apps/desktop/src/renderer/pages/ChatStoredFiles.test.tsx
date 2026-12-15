@@ -141,11 +141,12 @@ describe('ChatStoredFiles', () => {
     fireEvent.click(trigger);
     const dialog = await screen.findByRole('dialog', { name: 'Saved files' });
     const firstButton = screen.getByRole('button', { name: 'Open folder' });
-    const openFile = await screen.findByRole('button', { name: 'Open report.pdf' });
+    await screen.findByRole('button', { name: 'Open report.pdf' });
+    const lastButton = screen.getByRole('button', { name: 'Show report.pdf in folder' });
 
     expect(document.activeElement).toBe(dialog);
     fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
-    expect(document.activeElement).toBe(openFile);
+    expect(document.activeElement).toBe(lastButton);
     fireEvent.keyDown(document, { key: 'Tab' });
     expect(document.activeElement).toBe(firstButton);
     fireEvent.keyDown(document, { key: 'Escape' });

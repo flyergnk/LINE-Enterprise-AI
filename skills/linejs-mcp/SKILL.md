@@ -1,6 +1,6 @@
 ---
 name: linejs-mcp
-description: Use the LINEJS MCP tools to read the local archive of LINE chats, attachments and Agent conversation records, and to create schedules and tasks. Use when the user asks about chat content, asks for a summary, looks for a file, asks for the messages of a time period, or asks for a job that runs at a set time, or gives a goal that needs many steps or a reply from another person.
+description: Use the LINEJS MCP tools to read the local archive of LINE chats, attachments and Agent conversation records, and to create schedules and tasks. Use when the user asks about chat content, asks for a summary, looks for a file, asks for the messages of a time period, or asks for a job that runs at a set time, or gives a goal that needs many steps or a reply from another person, or asks you to send or delete a message in the official LINE app as the Primary Admin.
 ---
 
 # LINEJS MCP
@@ -225,3 +225,12 @@ An external client that has `wait_for_admin_reply` can ask the Primary Admin or 
 - The contact gets the message as written. The tool adds no session tag for a contact.
 - A contact reply is accepted for 24 hours after your last send. A new `send_to_target` call with the same `key` starts the 24 hours again.
 - For a group, a room or a community: do not use `session`.
+
+## 7. Official LINE (act as the Primary Admin)
+
+The `official_line_*` tools work through the official LINE app on this computer, with the account of the Primary Admin. The other people in the chat see the Primary Admin as the sender.
+
+- Use these tools when the Primary Admin asks you to open a chat, to send, or to delete a message in a chat of the Primary Admin account. To send with the Agent account: use `send_to_target`.
+- When more than one chat matches the request: show the candidates as a numbered list (title, chat type, and the time of a recent message when you have it). Ask the Primary Admin to choose one. Send or delete after the Primary Admin chooses.
+- When the Primary Admin rejects a request in the desktop app, or the request expires: make the request again only when the Primary Admin asks.
+- When a result is `unknown`, or the call has no answer in time: the message can be in LINE, or the deletion can be done. Tell the Primary Admin. Call the tool again for that item only when the Primary Admin asks.

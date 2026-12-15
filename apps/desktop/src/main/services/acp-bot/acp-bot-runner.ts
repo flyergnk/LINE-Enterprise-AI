@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { AcpClient, AcpError, type AcpAgentInfo, type AcpHttpMcpServer, type AcpPermissionRequest } from '@line-agent/agent-bridge';
-import { AcpStopReasonSchema, type AcpBotRecord, type AcpPermissionOption, type AcpStopReason } from '@line-agent/contracts';
+import { AcpStopReasonSchema, OFFICIAL_LINE_TOOL_NAMES, type AcpBotRecord, type AcpPermissionOption, type AcpStopReason } from '@line-agent/contracts';
 import {
   cancelOpenPermissionRequestsOfTurn, cancelQueuedTurnsOfBot, claimNextTurn, createPermissionRequest, decidePermissionRequest, finishTurn, getBot, getBotSession,
   issueAcpBotToken, recordBotMessage, revokeAcpBotToken, setBotSession, setPermissionRequestLineMessageId,
@@ -12,8 +12,10 @@ import type { AuditErrorCode, AuditReasonCode } from '../operational-audit.js';
 import { mapAcpToolKind, permissionQuestionText, turnFailureText, turnReplyText } from './acp-bot-texts.js';
 import type { AcpRunnerHost, AcpRuntimeState } from './types.js';
 
-/** The role scope of the Agent account (the token reaches the Agent account only). */
+/** The role scope of the Agent account. */
 const AGENT_ROLE_SCOPE = 'role:AGENT';
+/** The role scope of the Primary Admin account: a token gets it only when its tool scopes include an official LINE tool (they act as the Primary Admin). */
+const PRIMARY_ADMIN_ROLE_SCOPE = 'role:PRIMARY_ADMIN';
 /** Start, initialize and session open together. The agent gets this long before the turn fails. */
 const START_TIMEOUT_MS = 60_000;
 const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
@@ -435,7 +437,9 @@ export class AcpBotRunner {
       if (bot.mcpToolScopes.length > 0) {
         const endpoint = host.deps.mcpEndpoint();
         if (!endpoint) throw new AcpError('ACP_SPAWN_FAILED', 'The local MCP server is not running');
-        issued = await issueAcpBotToken(pool, { botId: bot.botId, botName: bot.name, accountScopes: [AGENT_ROLE_SCOPE], toolScopes: bot.mcpToolScopes,
+        const usesOfficialLine = bot.mcpToolScopes.some((name) => OFFICIAL_LINE_TOOL_NAMES.includes(name));
+        issued = await issueAcpBotToken(pool, { botId: bot.botId, botName: bot.name,
+          accountScopes: usesOfficialLine ? [AGENT_ROLE_SCOPE, PRIMARY_ADMIN_ROLE_SCOPE] : [AGENT_ROLE_SCOPE], toolScopes: bot.mcpToolScopes,
           lifetimeMinutes: bot.idleMinutes + bot.turnTimeoutMinutes });
         mcpServers.push({ type: 'http', name: 'linejs', url: endpoint, headers: [{ name: 'Authorization', value: `Bearer ${issued.token}` }] });
       }

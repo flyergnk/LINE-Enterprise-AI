@@ -601,6 +601,38 @@ export class ExternalMonitorRepository {
   private pendingImportAcquisitions = 0;
   constructor(private readonly pool: Pool) {}
 
+  /**
+   * The account gate of official LINE control (docs/architecture/official-line-control.md, Account). True only when all of these hold now:
+   * the account is the Primary Admin account and is not paused; its selected source is the ACTIVE external monitor source and the account is
+   * in the external monitor connection mode with a stable source; the official LINE MID that the source verified equals `own_mid` of the
+   * account; the first import of the selected source is complete (external_source_checkpoints.initial_import_complete, the rule of the dispatch
+   * loop before it monitors); the administrator is authorized: either the Agent binding of the source (admin_binding_account_id, mid, version) is
+   * current and names `own_mid` (the readBatchFence comparison), or no administrator binding exists at all (no Agent account: the verified official
+   * identity is the authority, the same rule as noAgentAuthority). It works with no Agent account.
+   * It reads durable rows only: whether the monitor runs now is the live stage that the caller checks. It changes no external monitor state.
+   */
+  async isOfficialControlSourceVerified(accountId: string): Promise<boolean> {
+    const result = await this.pool.query<{ verified: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM line_accounts a
+         JOIN line_account_sources s ON s.account_id=a.account_id AND s.source_id=a.selected_source_id AND s.generation=a.selected_source_generation
+         WHERE a.account_id=$1 AND a.product_role='PRIMARY_ADMIN' AND a.mode <> 'PAUSED'
+           AND a.connection_mode='EXTERNAL_MONITOR' AND a.source_transition_state='STABLE' AND a.own_mid IS NOT NULL
+           AND s.source_type='EXTERNAL_MONITOR' AND s.state='ACTIVE' AND s.read_capability=true AND s.verified_account_mid=a.own_mid
+           AND EXISTS (SELECT 1 FROM external_source_checkpoints c WHERE c.source_id=s.source_id AND c.account_id=a.account_id
+             AND c.generation=s.generation AND c.initial_import_complete=true)
+           AND (EXISTS (
+               SELECT 1 FROM line_accounts agent
+               JOIN account_administrators aa ON aa.agent_role='AGENT' AND aa.role='PRIMARY_ADMIN'
+               JOIN account_administrator_versions av ON av.agent_role='AGENT'
+               WHERE agent.account_id=s.admin_binding_account_id AND agent.product_role='AGENT'
+                 AND s.admin_binding_mid=a.own_mid AND aa.user_id=s.admin_binding_mid
+                 AND av.version::bigint=s.admin_binding_version::bigint)
+             OR (s.admin_binding_account_id IS NULL AND NOT EXISTS (SELECT 1 FROM account_administrators WHERE role='PRIMARY_ADMIN')))
+       ) AS verified`, [accountId]);
+    return result.rows[0]?.verified === true;
+  }
+
   async listAgentMessageAliases(input: { accountId: string; messageIds: readonly string[]; direction: 'monitor' | 'agent' }): Promise<Array<{
     monitoredAccountId: string; agentAccountId: string; chatType: 'direct' | 'group' | 'room'; sourceChatId: string;
     targetChatId: string; messageId: string;

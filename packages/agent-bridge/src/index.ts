@@ -94,6 +94,8 @@ export interface ResidentTurnOptions {
   stallMs:number;
   /** True for the process of a resident schedule: the idle reap and the capacity limit skip it (see ResidentInfo.pinned). */
   pinned?:boolean;
+  /** False: the CLI saves no session transcript (`--no-session-persistence`). The flag is in the arguments, so it is in the arguments hash. */
+  persist?:boolean;
 }
 interface JobSlot {job?:Job;jobId?:string}
 type Prepared=
@@ -841,7 +843,7 @@ export class AgentCliBridge {
       const prepared=await this.prepare(input,slot,'claude');
       if(!prepared.ok) {yield prepared.event;return;}
       const {job,request,workspace,executionRequest,executable,accountEnv}=prepared;
-      const args=[...executable.prefixArgs,...this.spillClaude(claudeResidentArguments(executionRequest,{systemPrompt:turn.systemPrompt,model:turn.model,mcpEndpoint:turn.mcpEndpoint ?? undefined,toolHook:this.claudeToolHook(),...(turn.pinned===true?{checkpoint:false}:{})}))];
+      const args=[...executable.prefixArgs,...this.spillClaude(claudeResidentArguments(executionRequest,{systemPrompt:turn.systemPrompt,model:turn.model,mcpEndpoint:turn.mcpEndpoint ?? undefined,toolHook:this.claudeToolHook(),...(turn.pinned===true?{checkpoint:false}:{}),...(turn.persist===false?{persist:false}:{})}))];
       const extensionEnv=executionRequest.extensions?extensionEnvironment(executionRequest):{};
       const gitBashEnv=this.claudeChildExtraEnvironment();
       const argsHash=residentArgsHash(args,executionRequest.resumeSessionId,workspace,gitBashEnv[CLAUDE_GIT_BASH_PATH_ENV] ?? '',extensionEnv,accountEnv);

@@ -10,18 +10,27 @@ const REQUEST_TIMEOUT_MS = 10_000;
  */
 export const SEND_REQUEST_TIMEOUT_MS = 610_000;
 /** wait_for_admin_reply waits up to 600 s for a reply of the Primary Admin; it gets the same long timeout and does not block other requests. */
-const LONG_TOOL_NAMES: readonly string[] = ['send_to_target', 'wait_for_admin_reply'];
+const LONG_TOOL_NAMES: readonly string[] = ['send_to_target', 'wait_for_admin_reply', 'official_line_find_chat',
+  // The four call action tools wait up to 30 s for the UIA action and then up to 8 s for a refresh.
+  'official_line_answer_call', 'official_line_decline_call', 'official_line_hang_up', 'official_line_set_camera'];
+/** official_line_send and official_line_delete_message: the server backstop is 1500 s, so the bridge waits a little longer and the answer of the server arrives first. */
+export const OFFICIAL_LINE_SEND_REQUEST_TIMEOUT_MS = 1_505_000;
 /** codex_assist waits for a Codex run of up to 30 minutes (the HTTP backstop is 1850 s); it does not block other requests either. */
 export const CODEX_ASSIST_REQUEST_TIMEOUT_MS = 1_860_000;
 type JsonRpcId = string | number | null;
 type JsonRpcRequest = { jsonrpc?: unknown; id?: JsonRpcId; method?: unknown; params?: unknown };
 
-/** The timeout of one request: long only for a tools/call of send_to_target or wait_for_admin_reply. */
+/**
+ * The timeout of one request: long only for a tools/call of send_to_target, wait_for_admin_reply, official_line_find_chat or one of the four
+ * call action tools (answer, decline, hang up, set camera); longer for official_line_send, official_line_delete_message and codex_assist.
+ */
 export function requestTimeoutMs(request: JsonRpcRequest): number {
   const params = request.params;
   const isTool = request.method === 'tools/call' && !!params && typeof params === 'object' && !Array.isArray(params);
   const isSend = isTool && LONG_TOOL_NAMES.includes((params as { name?: unknown }).name as string);
   if (isTool && (params as { name?: unknown }).name === 'codex_assist') return CODEX_ASSIST_REQUEST_TIMEOUT_MS;
+  const toolName = isTool ? (params as { name?: unknown }).name : undefined;
+  if (toolName === 'official_line_send' || toolName === 'official_line_delete_message') return OFFICIAL_LINE_SEND_REQUEST_TIMEOUT_MS;
   return isSend ? SEND_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
 }
 
@@ -73,7 +82,15 @@ export async function runBridge(env: NodeJS.ProcessEnv, input = stdin, output = 
       if (returnedSession) sessionId = returnedSession;
       const body = await response.text();
       if (!hasId) return;
-      if (!response.ok) { output.write(`${responseError(id, `HTTP ${response.status}`)}\n`); return; }
+      if (!response.ok) {
+        // A JSON-RPC error of the server (for example PERMISSION_DENIED with HTTP 403) goes to the client as it is, like a successful response.
+        // Any other body (empty, not JSON, or without `error`) gives the plain HTTP status.
+        let failure: unknown;
+        try { failure = JSON.parse(body); } catch { /* Not JSON: use the HTTP status below. */ }
+        if (failure !== null && typeof failure === 'object' && !Array.isArray(failure) && Object.hasOwn(failure, 'error')) output.write(`${JSON.stringify(failure)}\n`);
+        else output.write(`${responseError(id, `HTTP ${response.status}`)}\n`);
+        return;
+      }
       if (response.status === 202 || !body.trim()) return;
       let parsed: unknown;
       try { parsed = JSON.parse(body); } catch { output.write(`${responseError(id, 'MCP server returned an invalid JSON response.')}\n`); return; }
@@ -85,7 +102,7 @@ export async function runBridge(env: NodeJS.ProcessEnv, input = stdin, output = 
       controller.abort();
     }
     };
-    if (timeoutMs === SEND_REQUEST_TIMEOUT_MS || timeoutMs === CODEX_ASSIST_REQUEST_TIMEOUT_MS) {
+    if (timeoutMs === SEND_REQUEST_TIMEOUT_MS || timeoutMs === CODEX_ASSIST_REQUEST_TIMEOUT_MS || timeoutMs === OFFICIAL_LINE_SEND_REQUEST_TIMEOUT_MS) {
       // A send waits for the paced send queue (up to 600 s). It must not block the line loop: later requests go on while it runs.
       // Each answer is one synchronous write of one whole line, so lines from parallel requests never interleave.
       const running = forward().catch(() => undefined).finally(() => { sends.delete(running); });

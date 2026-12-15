@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -591,6 +591,11 @@ database('McpService, McpHttpServer loopback transport, ConnectedFacade IPC, and
       async shutdown() {},
     };
 
+    await mkdir(join(attachmentRoot, 'client-config'), { recursive: true });
+    const launchExe = join(attachmentRoot, 'client-config', 'runtime.exe');
+    const launchBridge = join(attachmentRoot, 'client-config', 'mcp-stdio-bridge.js');
+    await writeFile(launchExe, 'exe', 'utf8');
+    await writeFile(launchBridge, 'script', 'utf8');
     const facade = await createConnectedFacade({
       pool,
       workers,
@@ -599,6 +604,8 @@ database('McpService, McpHttpServer loopback transport, ConnectedFacade IPC, and
       runMigrations: false,
       mcpHttpPort: 0,
       mcpLocalClientPaths: { claudeDesktop: join(attachmentRoot, 'client-config', 'claude_desktop_config.json'), codex: join(attachmentRoot, 'client-config', 'config.toml') },
+      mcpLocalClientExecPath: launchExe,
+      mcpLocalClientBridgePath: launchBridge,
     });
 
     try {

@@ -26,7 +26,7 @@
 </tr>
 </table>
 
-v1.0.563 · Flex message cards now show all of their text. Messages and attachment names are stored and shown as received; friend-invitation codes and room-activation tokens are hidden only in content that the Agent reads or sends. [v1.0.561 → v1.0.563 Release notes](docs/releases/v1.0.563.md)
+v1.0.581 · Official LINE control and calls on Windows (find chats, send, delete own messages, answer calls, stream call audio to Agents), a built-in call voice service with OpenAI and local routes, and a whitelist "Add" dialog in Settings. [v1.0.563 → v1.0.581 Release notes](docs/releases/v1.0.581.md) · [v1.0.563](docs/releases/v1.0.563.md)
 
 ## Installation
 

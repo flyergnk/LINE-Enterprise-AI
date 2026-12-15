@@ -1,4 +1,4 @@
-import { ACP_BOT_TOOL_NAMES, isAcpBotToolName, CODEX_ASSIST_TOOL_NAME, DELETE_FILES_TOOL_NAME, SAVE_MESSAGE_ATTACHMENT_TOOL_NAME,isAgentMemoryToolName, isAgentWorkerToolName, isReplyPlanToolName, type ChatNotesChat, type TodoChat, type TodoToolName, TODO_ADD_TOOL_NAME, TODO_LIST_TOOL_NAME, TODO_UPDATE_TOOL_NAME, isTodoToolName, GET_CHAT_NOTES_TOOL_NAME, UPDATE_CHAT_NOTES_TOOL_NAME, AGENT_TASK_ADMIN_TOOL_NAMES,AGENT_TASK_JOB_TOOL_NAMES, isAgentTaskToolName, isAgentMcpExtensionToolName, EXTERNAL_SESSION_TOOL_NAMES, FORWARD_TO_SESSION_TOOL_NAME, GET_CHAT_RULES_TOOL_NAME, SET_CHAT_RULES_TOOL_NAME, GET_SUMMARY_GUIDE_TOOL_NAME, SET_SUMMARY_GUIDE_TOOL_NAME, isExternalSessionToolName, AGENT_ROOM_HISTORY_TOOL_NAME, isChatDownloadFolderToolName, SET_CHAT_DEFAULT_DOWNLOAD_FOLDER_TOOL_NAME,LIST_SEND_TARGETS_TOOL_NAME, READ_MESSAGE_ATTACHMENT_TOOL_NAME, SEND_TO_TARGET_TOOL_NAME, SCHEDULE_TOOL_NAMES, isScheduleToolName, MCP_TOOL_EFFECTS, MCP_TOOL_PERMISSIONS, MCP_TOOL_NAMES, McpToolNameSchema, type McpInternalToolName, type EffectivePermissions, type ConversationKey, type McpToolName } from '@line-agent/contracts';
+import { ACP_BOT_TOOL_NAMES, isAcpBotToolName, OFFICIAL_LINE_TOOL_NAMES, CODEX_ASSIST_TOOL_NAME, DELETE_FILES_TOOL_NAME, SAVE_MESSAGE_ATTACHMENT_TOOL_NAME,isAgentMemoryToolName, isAgentWorkerToolName, isReplyPlanToolName, type ChatNotesChat, type TodoChat, type TodoToolName, TODO_ADD_TOOL_NAME, TODO_LIST_TOOL_NAME, TODO_UPDATE_TOOL_NAME, isTodoToolName, GET_CHAT_NOTES_TOOL_NAME, UPDATE_CHAT_NOTES_TOOL_NAME, AGENT_TASK_ADMIN_TOOL_NAMES,AGENT_TASK_JOB_TOOL_NAMES, isAgentTaskToolName, isAgentMcpExtensionToolName, EXTERNAL_SESSION_TOOL_NAMES, FORWARD_TO_SESSION_TOOL_NAME, GET_CHAT_RULES_TOOL_NAME, SET_CHAT_RULES_TOOL_NAME, GET_SUMMARY_GUIDE_TOOL_NAME, SET_SUMMARY_GUIDE_TOOL_NAME, isExternalSessionToolName, AGENT_ROOM_HISTORY_TOOL_NAME, isChatDownloadFolderToolName, SET_CHAT_DEFAULT_DOWNLOAD_FOLDER_TOOL_NAME,LIST_SEND_TARGETS_TOOL_NAME, READ_MESSAGE_ATTACHMENT_TOOL_NAME, SEND_TO_TARGET_TOOL_NAME, SCHEDULE_TOOL_NAMES, isScheduleToolName, MCP_TOOL_EFFECTS, MCP_TOOL_PERMISSIONS, MCP_TOOL_NAMES, McpToolNameSchema, type McpInternalToolName, type EffectivePermissions, type ConversationKey, type McpToolName } from '@line-agent/contracts';
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { lockAndCheckAgentAuthorization, lockAndCheckFreeMode } from './agent-authorization.js';
@@ -93,6 +93,15 @@ export const TASK_PRINCIPAL_PREFIX = 'internal:task:';
 /** codex_assist (the Codex CLI does the work): the desktop operator, the Primary Admin's LINE jobs and task runs. Never a member job, a schedule or an external client. */
 export const mayCodexAssist = (principalId: string): boolean =>
   principalId === 'internal:ui' || principalId.startsWith('internal:primary_admin:') || principalId.startsWith(TASK_PRINCIPAL_PREFIX);
+
+/**
+ * The official LINE tools (docs/architecture/official-line-control.md, Usable principals): the Primary Admin's LINE jobs and the desktop operator.
+ * The token-less local client has the tools through executeLocalClientRead (principal `local-client:<requestId>`). An ACP bot has a tool only
+ * when the tool is in the tool scopes of its token. A task, a schedule, a whitelisted member, a group free-mode job and a sub-agent never have them.
+ */
+export const mayUseOfficialLineControl = (principalId: string): boolean => principalId === 'internal:ui' || principalId.startsWith('internal:primary_admin:');
+/** The nine official LINE tools (find, send, delete and the six call tools) share the principal rule and the local-client rule. */
+const isOfficialLineControlToolName = (name: string | null): boolean => name !== null && OFFICIAL_LINE_TOOL_NAMES.includes(name);
 
 /**
  * list_mcp_servers, save_mcp_server, delete_mcp_server and set_mcp_server_enabled (docs/architecture/agent-mcp-extensions.md): the Primary Admin's
@@ -315,6 +324,7 @@ export class McpTokenRepository {
       // Agent-room history remains internal-only.
       const externalTool = input.toolName === null ? null : McpToolNameSchema.safeParse(input.toolName);
       const localEffectTool = input.toolName === LIST_SEND_TARGETS_TOOL_NAME || input.toolName === SEND_TO_TARGET_TOOL_NAME || isScheduleToolName(input.toolName)
+        || isOfficialLineControlToolName(input.toolName)
         || isExternalSessionToolName(input.toolName) || input.toolName === READ_MESSAGE_ATTACHMENT_TOOL_NAME
         || input.toolName === GET_CHAT_NOTES_TOOL_NAME || input.toolName === TODO_LIST_TOOL_NAME
         // The ACP bot registration tools belong to the token-less local client; a bot token never includes them (checked below).
@@ -363,7 +373,8 @@ export class McpTokenRepository {
       }
 
       // The ACP registration tools are in the list of the token-less client only. A bot token cannot include them.
-      const offeredToolScopes: McpInternalToolName[] = [...MCP_TOOL_NAMES, LIST_SEND_TARGETS_TOOL_NAME, SEND_TO_TARGET_TOOL_NAME, READ_MESSAGE_ATTACHMENT_TOOL_NAME, GET_CHAT_NOTES_TOOL_NAME, TODO_LIST_TOOL_NAME, ...SCHEDULE_TOOL_NAMES, ...EXTERNAL_SESSION_TOOL_NAMES];
+      const offeredToolScopes: McpInternalToolName[] = [...MCP_TOOL_NAMES, LIST_SEND_TARGETS_TOOL_NAME, SEND_TO_TARGET_TOOL_NAME, READ_MESSAGE_ATTACHMENT_TOOL_NAME, GET_CHAT_NOTES_TOOL_NAME, TODO_LIST_TOOL_NAME, ...SCHEDULE_TOOL_NAMES, ...EXTERNAL_SESSION_TOOL_NAMES,
+        ...(OFFICIAL_LINE_TOOL_NAMES as readonly McpInternalToolName[])];
       const callerToolScopes = input.caller
         ? offeredToolScopes.filter((name) => input.caller!.toolScopes.includes(name)) : [...offeredToolScopes, ...ACP_BOT_TOOL_NAMES];
       let data: T;
@@ -594,11 +605,14 @@ export class McpTokenRepository {
     /** True only for the desktop operator and the Primary Admin (the MCP extension registration tools); a hint for tools/list, tools/call re-checks. */
     mcpExtensionTools: boolean;
     /** True only for the desktop operator, the Primary Admin and a task run (codex_assist); a hint for tools/list, tools/call re-checks. */
-    codexAssist: boolean }> {
+    codexAssist: boolean;
+    /** True only for the desktop operator and the Primary Admin (official_line_find_chat); a hint for tools/list, tools/call re-checks. */
+    officialLineControl: boolean }> {
     return this.withMcpTransaction(input.signal, async (client) => {
       const resolved = await this.resolveInternalPrincipal(client, input.context, null, true);
       const adminDirect = (await this.primaryAdminDirectJobAccount(client, input.context, resolved.principalId)) !== null;
       return { taskCaller: agentTaskCallerOf(resolved.principalId), codexAssist: mayCodexAssist(resolved.principalId),
+        officialLineControl: mayUseOfficialLineControl(resolved.principalId),
         mcpExtensionTools: mayManageMcpExtensions(resolved.principalId),
         permissions: resolved.permissions, roomHistory: resolved.history.allowed, lineSend: mayLineSend(resolved.principalId),
         lineSendOwnChatFiles: resolvedLineSendAbility(resolved.principalId, resolved.chatFolderScope) === 'own_chat_files',
@@ -1051,6 +1065,29 @@ export class McpTokenRepository {
           accountScopes: savedChat ? [savedChat.accountId] : [], grantVersion: null, disposition: 'ALLOWED', resultCount: executed.resultCount ?? null,
         });
         return executed.data;
+      }
+
+      // The nine official LINE tools (find, send, delete and the six call tools): the desktop operator and the Primary Admin only, re-derived on every call from the job row. The call acts on the
+      // PRIMARY_ADMIN account. This transaction only authorizes and audits; the UIA work runs after it commits, outside any transaction.
+      // A permitted principal with no active PRIMARY_ADMIN account is not refused here (the same as the external path): the call is audited as
+      // allowed with empty account scopes, and the find flow answers official_line_no_primary_admin.
+      if (isOfficialLineControlToolName(input.toolName)) {
+        if (!mayUseOfficialLineControl(principalId)) {
+          await this.insertAudit(client, {
+            tokenId: null, principalId, initiator: 'internal_agent', action: 'AUTH_REJECTED', toolName: input.toolName,
+            accountScopes: [], grantVersion: null, disposition: 'SCOPE_DENIED', resultCount: null,
+          });
+          await client.query('COMMIT');
+          throw new McpDomainError('SCOPE_DENIED', 'This Agent job does not have permission to use this tool.');
+        }
+        const primaryAdminAccounts = (await client.query<{ account_id: string }>(
+          "SELECT account_id FROM line_accounts WHERE product_role = 'PRIMARY_ADMIN' AND mode <> 'PAUSED' ORDER BY account_id LIMIT 1")).rows.map((row) => row.account_id);
+        const { data, resultCount } = await input.execute({ client, principalId, authorizedAccountIds: primaryAdminAccounts, ownLineNamesOnly: false });
+        await this.insertAudit(client, {
+          tokenId: null, principalId, initiator: 'internal_agent', action: 'TOOL_CALLED', toolName: input.toolName,
+          accountScopes: primaryAdminAccounts, grantVersion: null, disposition: 'ALLOWED', resultCount: resultCount ?? null,
+        });
+        return data;
       }
 
       // codex_assist: the desktop operator, the Primary Admin and a task run, re-derived on every call from the job row.

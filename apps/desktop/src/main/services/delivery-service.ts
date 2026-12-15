@@ -96,6 +96,8 @@ interface DeliveryWorker {
   binding(accountId: string): Promise<(WorkerBinding & { mode: 'ACTIVE_CONTROL' | 'MONITOR_ONLY' | 'PAUSED' }) | null>;
   waitModeAck?(accountId: string, mode: 'ACTIVE_CONTROL', timeoutMs: number): Promise<boolean>;
   send(command: SendCommand, signal?: AbortSignal): Promise<SendResult>;
+  /** True when the LINE account of the binding has finished its login and connection. Without it no login check runs. */
+  isAuthenticatedReady?(binding: WorkerBinding): boolean;
 }
 
 export class DeliveryService {
@@ -255,6 +257,8 @@ export class DeliveryService {
     const binding = await this.worker.binding(job.accountId);
     const acknowledged = !this.worker.waitModeAck || await this.worker.waitModeAck(job.accountId, 'ACTIVE_CONTROL', 0);
     if (!binding || binding.mode !== 'ACTIVE_CONTROL' || !acknowledged) return;
+    // Before the LINE login is ready nothing is claimed or sent; the recovery after ready sends the pending rows.
+    if (this.worker.isAuthenticatedReady && !this.worker.isAuthenticatedReady(binding)) return;
     if (this.activeSendAccounts.has(job.accountId) || this.activeSendAccounts.size >= MAX_SEND_SCOPES) {
       if (this.deferredAccounts.size < MAX_QUEUED_RECOVERY_SCOPES) this.deferredAccounts.add(job.accountId);
       else this.globalRecoveryNeeded = true;
@@ -274,6 +278,8 @@ export class DeliveryService {
           send: async (replyTo) => {
         if (this.stopping) return 'stop';
         if (!await this.canWriteLine(job.accountId)) return 'stop';
+        // The login can end while the segment waits in the queue. The row stays pending; the recovery after ready sends it.
+        if (this.worker.isAuthenticatedReady && !this.worker.isAuthenticatedReady(binding)) return 'stop';
         const claimed = await this.repository.claimLineDelivery(jobId, segment.partIndex, binding.controlEpoch);
         if (!claimed) return 'stop';
         const fresh = await this.worker.binding(claimed.accountId);

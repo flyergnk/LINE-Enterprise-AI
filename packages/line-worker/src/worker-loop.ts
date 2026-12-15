@@ -567,6 +567,8 @@ export class LineWorkerLoop {
       }
       case 'history':
         if (this.#connectionSuspended) throw new Error(SUSPENDED);
+        // No LINE login yet: no history request leaves the worker.
+        if (!this.#ownMid) throw new Error('NOT_LOGGED_IN');
         await this.#withTransportCall(() => this.#history(command));
         return;
       case 'chatResourceRead':
@@ -1542,6 +1544,13 @@ export class LineWorkerLoop {
         status: 'failed', messageId: null, error: 'LOCAL_ROUTE_DENIED' });
       return;
     }
+    // No LINE login yet: no request leaves the worker.
+    if (!this.#ownMid) {
+      await this.#emit({ type: 'sendResult', ...identity, requestId: command.requestId,
+        operationId: command.operationId, attemptId: command.attemptId,
+        status: 'failed', messageId: null, error: 'NOT_LOGGED_IN' });
+      return;
+    }
     const manual = command.type === 'manualSendText';
     const permittedMode = this.#binding!.mode === 'ACTIVE_CONTROL' || (manual && this.#binding!.mode === 'MONITOR_ONLY');
     if (!validEffectPermit || !permittedMode || this.#revoked || this.#sending ||
@@ -1646,6 +1655,11 @@ export class LineWorkerLoop {
       await result('failed', null, 'COMMUNITY_SEND_UNSUPPORTED');
       return;
     }
+    // No LINE login yet: refuse before the file is read and before any permit is used.
+    if (!this.#ownMid) {
+      await result('failed', null, 'NOT_LOGGED_IN');
+      return;
+    }
     const sendMedia = this.#transport.sendMedia?.bind(this.#transport);
     const manual = command.manualSend === true;
     const permittedMode = this.#binding!.mode === 'ACTIVE_CONTROL' || (manual && this.#binding!.mode === 'MONITOR_ONLY');
@@ -1704,7 +1718,8 @@ export class LineWorkerLoop {
 
   async #reactMessage(command: Extract<LineWorkerCommand, { type: 'reactMessage' }>): Promise<void> {
     const identity = this.#identity();
-    if (this.#binding!.mode !== 'ACTIVE_CONTROL' || this.#revoked || this.#authInvalidated
+    // No LINE login yet: the reaction ends without a LINE request.
+    if (this.#binding!.mode !== 'ACTIVE_CONTROL' || this.#revoked || this.#authInvalidated || !this.#ownMid
       || !await this.#validateLease(identity)) return;
     if (!chatMidMatchesType(command)) return;
     // linejs has no community cancel-reaction method. UNDO is not sent to a community or a thread.

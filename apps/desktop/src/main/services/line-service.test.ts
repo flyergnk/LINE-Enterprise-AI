@@ -1239,6 +1239,10 @@ it('sends a reaction using the currently bound active LINE worker', async () => 
     { async send(command) { commands.push(command); } }, { kick() {}, async stopChat() {}, async resetChat() {} });
   await service.bind({ accountId: 'a', workerInstanceId: 'w1', controlEpoch: 1, mode: 'ACTIVE_CONTROL' });
 
+  // Before the LINE login is ready no reaction is sent.
+  await service.reactToMessage({ accountId: 'a', chatType: 'direct', chatId: 'c' }, '9', 'AMAZING');
+  expect(commands).toEqual([]);
+  vi.spyOn(service, 'isAuthenticatedReady').mockReturnValue(true);
   await service.reactToMessage({ accountId: 'a', chatType: 'direct', chatId: 'c' }, '9', 'AMAZING');
 
   expect(commands).toMatchObject([{ type: 'reactMessage', accountId: 'a', workerInstanceId: 'w1', controlEpoch: 1,

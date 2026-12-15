@@ -1,5 +1,7 @@
 import { copyFile, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { BRIDGE_SCRIPT_NAME, type BridgeLaunch, type BridgeLaunchSource } from './mcp-bridge-install.js';
 
 export type LocalClientKind = 'claude-desktop' | 'codex';
 export interface LocalClientStatus { client: LocalClientKind; installed: boolean; connected: boolean }
@@ -22,14 +24,46 @@ function configuredEndpoint(client: LocalClientKind, contents: string): string |
     if (start < 0 || end < start) return null;
     return /^url\s*=\s*"([^"]+)"\s*$/m.exec(contents.slice(start, end))?.[1] ?? null;
   }
-  const entry = parseClaudeConfig(contents).mcpServers;
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
-  const env = (entry as Record<string, unknown>).linejs;
-  if (!env || typeof env !== 'object' || Array.isArray(env)) return null;
-  const vars = (env as Record<string, unknown>).env;
+  const entry = readClaudeLinejsEntry(contents);
+  if (!entry) return null;
+  const vars = entry.env;
   if (!vars || typeof vars !== 'object' || Array.isArray(vars)) return null;
   const url = (vars as Record<string, unknown>).LINEJS_MCP_URL;
   return typeof url === 'string' ? url : null;
+}
+
+/** Reads the raw `mcpServers.linejs` object of the Claude Desktop config text. Null when it is absent or not an object. */
+export function readClaudeLinejsEntry(contents: string): Record<string, unknown> | null {
+  const servers = parseClaudeConfig(contents).mcpServers;
+  if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return null;
+  const entry = (servers as Record<string, unknown>).linejs;
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  return entry as Record<string, unknown>;
+}
+
+/** A managed entry has a string `env.LINEJS_MCP_URL` and a string `args[0]` that names the bridge script. */
+export function isManagedClaudeEntry(entry: Record<string, unknown> | null): boolean {
+  if (!entry) return false;
+  const env = entry.env;
+  if (!env || typeof env !== 'object' || Array.isArray(env)) return false;
+  if (typeof (env as Record<string, unknown>).LINEJS_MCP_URL !== 'string') return false;
+  const args = entry.args;
+  if (!Array.isArray(args) || typeof args[0] !== 'string') return false;
+  return path.basename(args[0]).toLowerCase() === BRIDGE_SCRIPT_NAME;
+}
+
+async function isExistingFile(target: unknown): Promise<boolean> {
+  if (typeof target !== 'string' || !target) return false;
+  try { return (await stat(target)).isFile(); } catch { return false; }
+}
+
+function claudeEntry(launch: BridgeLaunch, port: number): Record<string, unknown> {
+  return { command: launch.command, args: [launch.bridgePath],
+    env: { ELECTRON_RUN_AS_NODE: '1', LINEJS_MCP_URL: `http://127.0.0.1:${port}/mcp` } };
+}
+
+function validPort(port: number | null): port is number {
+  return !!port && Number.isInteger(port) && port >= 1 && port <= 65535;
 }
 
 async function probeConfiguredEndpoint(endpointUrl: string): Promise<boolean> {
@@ -128,8 +162,7 @@ export async function readClientConfig(filePath: string): Promise<string> {
 export interface McpLocalClientsOptions {
   claudeConfigPath: string;
   codexConfigPath: string;
-  execPath: string;
-  bridgePath: string;
+  bridge: BridgeLaunchSource;
   getPort: () => number | null;
 }
 
@@ -149,12 +182,22 @@ export class McpLocalClients {
       const file = this.file(client);
       const installed = await stat(path.dirname(file)).then(() => true, () => false);
       let endpoint: string | null = null;
+      let launchFilesExist = true;
       if (installed) {
-        try { endpoint = configuredEndpoint(client, await readClientConfig(file)); } catch { endpoint = null; }
+        try {
+          const contents = await readClientConfig(file);
+          endpoint = configuredEndpoint(client, contents);
+          if (client === 'claude-desktop') {
+            const entry = readClaudeLinejsEntry(contents);
+            const args = entry?.args;
+            launchFilesExist = Boolean(entry) && await isExistingFile(entry?.command)
+              && Array.isArray(args) && await isExistingFile(args[0]);
+          }
+        } catch { endpoint = null; }
       }
       const activePort = this.options.getPort();
       const endpointMatches = Boolean(endpoint && activePort && endpoint === `http://127.0.0.1:${activePort}/mcp`);
-      const connected = Boolean(endpoint && endpointMatches && await probeConfiguredEndpoint(endpoint));
+      const connected = Boolean(endpoint && endpointMatches && launchFilesExist && await probeConfiguredEndpoint(endpoint));
       return { client, installed, connected };
     }));
   }
@@ -163,14 +206,45 @@ export class McpLocalClients {
       const filePath = this.file(client);
       if (!await stat(path.dirname(filePath)).then(() => true, () => false)) throw new Error('Local MCP client is not installed.');
       const port = this.options.getPort();
-      if (!port || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('MCP server is not running.');
-      const current = await readClientConfig(filePath);
-      const next = client === 'codex'
-        ? addCodexManagedBlock(current, port)
-        : updateClaudeManagedEntry(current, { command: this.options.execPath, args: [this.options.bridgePath],
-          env: { ELECTRON_RUN_AS_NODE: '1', LINEJS_MCP_URL: `http://127.0.0.1:${port}/mcp` } });
-      await writeClientConfig(client, filePath, next);
+      if (!validPort(port)) throw new Error('MCP server is not running.');
+      if (client === 'codex') {
+        await writeClientConfig(client, filePath, addCodexManagedBlock(await readClientConfig(filePath), port));
+      } else {
+        // Validate first, so an invalid config never causes a runtime copy.
+        parseClaudeConfig(await readClientConfig(filePath));
+        const launch = await this.options.bridge.ensure();
+        // Read again: ensure() can take long, and another program may have changed the file.
+        const current = await readClientConfig(filePath);
+        await writeClientConfig(client, filePath, updateClaudeManagedEntry(current, claudeEntry(launch, port)));
+        await this.options.bridge.removeOldRuntimes();
+      }
       return (await this.status()).find((item) => item.client === client)!;
+    });
+  }
+  /** Reads the Claude Desktop config. Null when it is empty, not a valid JSON object, or has no managed entry. */
+  private async readManagedClaudeConfig(): Promise<{ current: string; existing: Record<string, unknown> } | null> {
+    const current = await readClientConfig(this.file('claude-desktop'));
+    if (!current.trim()) return null;
+    try {
+      const existing = readClaudeLinejsEntry(current);
+      return existing && isManagedClaudeEntry(existing) ? { current, existing } : null;
+    } catch (error) { if (error instanceof LocalMcpConfigError) return null; throw error; }
+  }
+  /** Corrects a managed Claude Desktop entry. Returns true when the file was rewritten. Never creates an entry. */
+  refreshClaudeDesktopEntry(): Promise<boolean> {
+    return this.serialize('claude-desktop', async () => {
+      const port = this.options.getPort();
+      if (!validPort(port)) return false;
+      if (!await this.readManagedClaudeConfig()) return false;
+      const launch = await this.options.bridge.ensure();
+      // Read again: ensure() can take long, and another program may have changed the file.
+      const fresh = await this.readManagedClaudeConfig();
+      if (!fresh) return false;
+      const entry = claudeEntry(launch, port);
+      if (isDeepStrictEqual(fresh.existing, entry)) { await this.options.bridge.removeOldRuntimes(); return false; }
+      await writeClientConfig('claude-desktop', this.file('claude-desktop'), updateClaudeManagedEntry(fresh.current, entry));
+      await this.options.bridge.removeOldRuntimes();
+      return true;
     });
   }
   disconnect(client: LocalClientKind): Promise<void> {

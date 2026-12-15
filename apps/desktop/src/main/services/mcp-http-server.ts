@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
 import { INTERNAL_MCP_TOKEN_PREFIX } from './internal-mcp-capabilities.js';
-import { CODEX_ASSIST_TOOL_NAME, SEND_TO_TARGET_TOOL_NAME, WAIT_FOR_ADMIN_REPLY_TOOL_NAME } from '@line-agent/contracts';
+import { CODEX_ASSIST_TOOL_NAME, OFFICIAL_LINE_CALL_ACTION_TOOL_NAMES, OFFICIAL_LINE_DELETE_MESSAGE_TOOL_NAME, OFFICIAL_LINE_FIND_CHAT_TOOL_NAME, OFFICIAL_LINE_SEND_TOOL_NAME, SEND_TO_TARGET_TOOL_NAME, WAIT_FOR_ADMIN_REPLY_TOOL_NAME } from '@line-agent/contracts';
 import { isAcpBotTokenText } from '@line-agent/database';
 import { REQUEST_PERMISSION_TOOL_NAME, type McpService } from './mcp-service.js';
 
@@ -29,6 +29,8 @@ export interface McpHttpServerOptions {
 export const MCP_SEND_REQUEST_TIMEOUT_MS = 605_000;
 /** Backstop for a codex_assist call: the longest Codex run (30 minutes) plus margin. */
 export const MCP_CODEX_ASSIST_REQUEST_TIMEOUT_MS = 1_850_000;
+/** official_line_send and official_line_delete_message: 600 s approval + paced queue (up to 10 items for a send). The find tool keeps MCP_SEND_REQUEST_TIMEOUT_MS. */
+export const MCP_OFFICIAL_LINE_SEND_REQUEST_TIMEOUT_MS = 1_500_000;
 
 function isInternalToolCall(body: unknown, toolName: string): boolean {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
@@ -41,7 +43,19 @@ const isPermissionPromptCall = (body: unknown): boolean => isInternalToolCall(bo
  * send_to_target waits for the paced queue; wait_for_admin_reply waits up to 600 s for a reply. Both get the long backstop
  * (605 s, above the 600 s limit of both calls).
  */
-const isSendToTargetCall = (body: unknown): boolean => isInternalToolCall(body, SEND_TO_TARGET_TOOL_NAME) || isInternalToolCall(body, WAIT_FOR_ADMIN_REPLY_TOOL_NAME);
+const isSendToTargetCall = (body: unknown): boolean => isInternalToolCall(body, SEND_TO_TARGET_TOOL_NAME) || isInternalToolCall(body, WAIT_FOR_ADMIN_REPLY_TOOL_NAME)
+  // official_line_find_chat drives the official LINE client (up to about one minute), far above the default 5 s backstop (official-line-control.md).
+  || isInternalToolCall(body, OFFICIAL_LINE_FIND_CHAT_TOOL_NAME)
+  // The four call action tools wait up to 30 s for the UIA action and then up to 8 s for a refresh: the same limit as the find tool.
+  || OFFICIAL_LINE_CALL_ACTION_TOOL_NAMES.some((name) => isInternalToolCall(body, name));
+
+/**
+ * official_line_send waits up to 600 s for an approval and then sends up to 10 items through the paced queue. The dispatcher starts no item after
+ * 1380 s (callDeadlineMs), so the server backstop is 1500 s: the caller gets the states of all items before the transport ends.
+ */
+const isOfficialLineSendCall = (body: unknown): boolean => isInternalToolCall(body, OFFICIAL_LINE_SEND_TOOL_NAME)
+  // official_line_delete_message waits up to 600 s for an approval and then shares the queue with the send calls: the same limit.
+  || isInternalToolCall(body, OFFICIAL_LINE_DELETE_MESSAGE_TOOL_NAME);
 
 const isCodexAssistCall = (body: unknown): boolean => isInternalToolCall(body, CODEX_ASSIST_TOOL_NAME);
 
@@ -271,6 +285,9 @@ export class McpHttpServer {
       } else if (internalToken && isCodexAssistCall(parsedBody) && timer) {
         clearTimeout(timer);
         timer = setTimeout(onTimeout, MCP_CODEX_ASSIST_REQUEST_TIMEOUT_MS);
+      } else if (isOfficialLineSendCall(parsedBody) && timer) {
+        clearTimeout(timer);
+        timer = setTimeout(onTimeout, MCP_OFFICIAL_LINE_SEND_REQUEST_TIMEOUT_MS);
       } else if (isSendToTargetCall(parsedBody) && timer) {
         clearTimeout(timer);
         timer = setTimeout(onTimeout, this.sendRequestTimeoutMs);

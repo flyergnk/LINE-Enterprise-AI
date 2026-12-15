@@ -401,6 +401,8 @@ export class LineService {
     if ((await this.accounts.resolveCapabilities?.(key.accountId))?.connectionMode === 'EXTERNAL_MONITOR') return;
     const binding = this.binding(key.accountId);
     if (!binding || binding.mode !== 'ACTIVE_CONTROL') return;
+    // Before the LINE login is ready no reaction leaves the app.
+    if (!this.isAuthenticatedReady(binding)) return;
     const workerBinding = pickWorkerBinding(binding);
     await this.worker.send({ type: 'reactMessage', ...workerBinding, ...key, requestId: randomUUID(), messageId, reaction });
   }

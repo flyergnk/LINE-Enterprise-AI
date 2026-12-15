@@ -39,6 +39,11 @@ const requiredOutputs = [
   path.join(desktopRoot, 'dist', 'main.js'),
   path.join(desktopRoot, 'dist', 'js-external-reader', 'v1', 'ExternalReaderBridge.exe'),
   path.join(desktopRoot, 'dist', 'js-external-reader', 'v1', 'manifest.json'),
+  path.join(desktopRoot, 'dist', 'line-uia', 'v1', 'LineUia.exe'),
+  path.join(desktopRoot, 'dist', 'line-uia', 'v1', 'uia-whitelist.json'),
+  path.join(desktopRoot, 'dist', 'line-uia', 'v1', 'manifest.json'),
+  path.join(desktopRoot, 'dist', 'line-media', 'v1', 'LineMedia.exe'),
+  path.join(desktopRoot, 'dist', 'line-media', 'v1', 'manifest.json'),
 ];
 
 async function upToDate(): Promise<boolean> {

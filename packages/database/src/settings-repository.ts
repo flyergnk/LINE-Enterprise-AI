@@ -99,6 +99,23 @@ export const LINE_ADD_FRIEND_BASIS_KEY = 'line_add_friend_basis';
 export const LINE_OWN_TICKET_KEY = 'line_own_ticket';
 
 export const OFFICIAL_LINE_BUILD_TRUST_KEY = 'official_line_build_trust';
+/** Default level of official LINE control for a chat without its own level. Value: a JSON string, one of hidden/read/confirm/auto. A missing row means 'read'; any other stored value means 'hidden'. Read and written by OfficialLineControlRepository only. */
+export const OFFICIAL_LINE_DEFAULT_LEVEL_KEY = 'official_line_default_level';
+/** Global stop switch of official LINE control. Value: {"enabled": boolean}. A missing row means false; the exact value {"enabled": false} means false; each other stored value means true (fails closed). Read and written by OfficialLineControlRepository only. */
+export const OFFICIAL_LINE_SEND_STOPPED_KEY = 'official_line_send_stopped';
+/** Default call answer of official LINE call for a chat without its own call answer. Value: a JSON boolean (true = answer allowed). A missing row means false; any stored value other than true means false. Read and written by OfficialLineCallRepository only. */
+export const OFFICIAL_LINE_DEFAULT_CALL_ANSWER_KEY = 'official_line_default_call_answer';
+/** Switch of the official LINE call feature. Value: a JSON boolean. A missing row means off; any stored value other than true means off. Read and written by OfficialLineCallRepository only. */
+export const OFFICIAL_LINE_CALL_ENABLED_KEY = 'official_line_call_enabled';
+/** Id of the playback device that LineMedia records for the call stream. Value: a JSON string. A missing row, or a value that is not a non-empty string, means no device. Read and written by OfficialLineCallRepository only. */
+export const OFFICIAL_LINE_CALL_CAPTURE_DEVICE_KEY = 'official_line_call_capture_device';
+/** Settings of the call voice service (docs/architecture/official-line-call-voice.md). Each value is JSON. A missing or invalid row means the default. Read and written by OfficialLineCallRepository only. */
+export const OFFICIAL_LINE_CALL_VOICE_ROUTE_KEY = 'official_line_call_voice_route';
+export const OFFICIAL_LINE_CALL_VOICE_ANSWER_DELAY_KEY = 'official_line_call_voice_answer_delay_ms';
+export const OFFICIAL_LINE_CALL_VOICE_OUTPUT_DEVICE_KEY = 'official_line_call_voice_output_device';
+export const OFFICIAL_LINE_CALL_VOICE_OPENAI_MODEL_KEY = 'official_line_call_voice_openai_model';
+export const OFFICIAL_LINE_CALL_VOICE_LOCAL_MODEL_KEY = 'official_line_call_voice_local_model';
+export const OFFICIAL_LINE_CALL_VOICE_TTS_VOICE_KEY = 'official_line_call_voice_tts_voice';
 export const OFFICIAL_THUMB_KEY = 'official_thumb_key';
 /** Toggle of the automatic download of new External Monitor attachments through the download bridge. Value: {"enabled": boolean}. */
 export const EXTERNAL_BRIDGE_AUTO_DOWNLOAD_KEY = 'external_bridge_auto_download';

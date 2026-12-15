@@ -2,9 +2,11 @@
 // and gives the call as JSON on stdin.
 // Usage: node claude-tool-hook.mjs <mode>. Mode `line` (group chat and room) checks the line rule for Bash, Glob, Grep and Read.
 // Mode `line-direct` (direct chat) refuses Bash, Glob and Grep for the main Agent and checks the line rule for Read and Agent.
+// Mode `guard` (a second hook entry for the official LINE tools, in every job with the internal MCP) checks only the subagent rule.
 // Any other mode allows every call.
-// A call inside a subagent (`agent_id` in the hook input) is always allowed.
-// An allow prints nothing. Any error is an allow: this script never blocks a job by its own failure.
+// A call inside a subagent (`agent_id` in the hook input) is allowed, except a call of an `official_line_*` MCP tool: that call is denied.
+// An allow prints nothing. In modes `line` and `line-direct` any error is an allow: this script never blocks a job by its own failure.
+// Mode `guard` fails closed: an input that cannot be read or parsed, or that has no `tool_name`, is a deny.
 // To add a rule, add one function to RULES. A rule returns a deny reason, or undefined to allow.
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -16,6 +18,11 @@ export const TAIL_BYTES = 512 * 1024;
 export const AGENT_REASON = 'Do not run this tool yourself. Run this work through the Agent tool with run_in_background set to true. Write one short line to the person about what you will do for the person, then call the Agent tool. After the Agent call, tell the person in one short line what you started, and end the run. You get the result in a new turn.';
 /** Direct chat: the main Agent starts a subagent only in the background. */
 export const BACKGROUND_REASON = 'Call the Agent tool with run_in_background set to true. Then tell the person in one short line what you started, and end the run. You get the result in a new turn.';
+/** A subagent inherits the MCP tools of its job. It must not operate the official LINE client. */
+export const OFFICIAL_LINE_SUBAGENT_REASON = 'A subagent must not use the official LINE tools. Return to the main Agent. The main Agent calls the official LINE tool itself.';
+/** Mode `guard` could not read the hook input. */
+export const GUARD_INPUT_REASON = 'The official LINE guard could not read the tool call. Try the tool call again.';
+const OFFICIAL_LINE_TOOL_PREFIX = 'mcp__linejs__official_line_';
 /** The tools that the line rule checks, for each mode. */
 const LINE_TOOLS = new Set(['Bash', 'Glob', 'Grep', 'Read']);
 const DIRECT_LINE_TOOLS = new Set(['Read', 'Agent']);
@@ -94,8 +101,13 @@ const RULES = [agentRule, lineRule];
 /** The deny reason, or undefined for an allow. `readLines` is for tests. */
 export function decide(hook, mode, readLines = readTailLines) {
   try {
-    if ((mode !== 'line' && mode !== 'line-direct') || !hook || typeof hook !== 'object') return undefined;
-    if (typeof hook.agent_id === 'string' && hook.agent_id) return undefined;
+    // Mode `guard` fails closed: each start of it is an official LINE call, so an input that cannot be read is a deny.
+    if (mode === 'guard' && (!hook || typeof hook !== 'object' || typeof hook.tool_name !== 'string' || !hook.tool_name)) return GUARD_INPUT_REASON;
+    if ((mode !== 'line' && mode !== 'line-direct' && mode !== 'guard') || !hook || typeof hook !== 'object') return undefined;
+    if (typeof hook.agent_id === 'string' && hook.agent_id) {
+      return typeof hook.tool_name === 'string' && hook.tool_name.startsWith(OFFICIAL_LINE_TOOL_PREFIX) ? OFFICIAL_LINE_SUBAGENT_REASON : undefined;
+    }
+    if (mode === 'guard') return undefined;
     for (const rule of RULES) {
       const reason = rule(hook, readLines, mode);
       if (reason) return reason;
@@ -113,12 +125,16 @@ async function readStdin() {
 }
 
 async function main() {
+  const mode = process.argv[2];
   try {
     const hook = JSON.parse(await readStdin());
     if (hook?.hook_event_name !== undefined && hook.hook_event_name !== 'PreToolUse') return;
-    const reason = decide(hook, process.argv[2]);
+    const reason = decide(hook, mode);
     if (reason) process.stdout.write(denyOutput(reason));
-  } catch { /* A bad hook input is an allow. */ }
+  } catch {
+    // A bad hook input is an allow, except in mode `guard`, which fails closed.
+    if (mode === 'guard') process.stdout.write(denyOutput(GUARD_INPUT_REASON));
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

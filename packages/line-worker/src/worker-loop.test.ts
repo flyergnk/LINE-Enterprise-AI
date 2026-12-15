@@ -500,6 +500,7 @@ describe('one-account worker loop', () => {
   it('routes a source-message reaction through the active LINE transport owner only', async () => {
     const active = setup('ACTIVE_CONTROL');
     await active.init;
+    await authenticate(active.worker);
     await active.worker.handle({ type: 'reactMessage', ...binding, chatType: 'direct', chatId: 'u-peer',
       requestId: 'reaction-1', messageId: '9', reaction: 'AMAZING' });
     expect(active.transport.reactCalls).toEqual([{ chatType: 'direct', chatId: 'u-peer', messageId: '9', reaction: 'AMAZING' }]);
@@ -514,6 +515,7 @@ describe('one-account worker loop', () => {
   it('parses every Agent reaction, including OMG, through the strict command schema into the transport', async () => {
     const active = setup('ACTIVE_CONTROL');
     await active.init;
+    await authenticate(active.worker);
     for (const reaction of ['AMAZING', 'NICE', 'FUN', 'LOVE', 'SAD', 'OMG'] as const) {
       await active.worker.handle({ type: 'reactMessage', ...binding, chatType: 'direct', chatId: 'u-peer',
         requestId: `reaction-${reaction}`, messageId: '9', reaction });
@@ -1195,6 +1197,7 @@ describe('one-account worker loop', () => {
   it('sends exactly once with the current lease; stale and revoked sends never dispatch', async () => {
     const { worker, transport, events, init, revokeLease } = setup('ACTIVE_CONTROL');
     await init;
+    await authenticate(worker);
     const send = { type: 'sendText', ...binding, chatType: 'group', chatId: 'c-group', requestId: 'send-1', text: 'hi', replyToMessageId: 'previous' };
     await worker.handle(send);
     expect(transport.sendCalls).toEqual([{ chatType: 'group', chatId: 'c-group', text: 'hi', replyToMessageId: 'previous', lease: binding, manual: false }]);
@@ -1287,6 +1290,7 @@ describe('one-account worker loop', () => {
   it('marks a post-dispatch timeout unknown and does not retry', async () => {
     const { worker, transport, events, init } = setup('ACTIVE_CONTROL');
     await init;
+    await authenticate(worker);
     transport.sendError = new Error('timeout');
     await worker.handle({ type: 'sendText', ...binding, chatType: 'direct', chatId: 'u-peer', requestId: 'send-1', text: 'hello', replyToMessageId: null });
     expect(transport.sendCalls).toHaveLength(1);
@@ -1663,6 +1667,7 @@ describe('one-account worker loop', () => {
   it('acknowledges revoke only after an in-flight send settles', async () => {
     const { worker, transport, events, init } = setup('ACTIVE_CONTROL');
     await init;
+    await authenticate(worker);
     const release = transport.pauseSend();
     const sending = worker.handle({ type: 'sendText', ...binding, chatType: 'direct', chatId: 'u-peer', requestId: 'send-1', text: 'hello', replyToMessageId: null });
     await transport.sendStarted;
@@ -1677,6 +1682,7 @@ describe('one-account worker loop', () => {
   it('rejects a concurrent send without losing the in-flight revoke drain', async () => {
     const { worker, transport, events, init } = setup('ACTIVE_CONTROL');
     await init;
+    await authenticate(worker);
     const release = transport.pauseSend();
     const first = worker.handle({ type: 'sendText', ...binding, chatType: 'direct', chatId: 'u-peer', requestId: 'send-1', text: 'first', replyToMessageId: null });
     await transport.sendStarted;
@@ -1729,6 +1735,7 @@ describe('one-account worker loop', () => {
   it('uses an application-owned scoped history cursor with no live Agent ingestion', async () => {
     const { worker, transport, events, init } = setup();
     await init;
+    await authenticate(worker);
     transport.enqueueHistory([{ id: '9223372036854775807', from: 'u-peer', to: 'c-group',
       contentType: 'NONE', text: 'older', createdTime: 1760522400000, deliveredTime: 1760522400000n }]);
     await worker.handle({ type: 'history', ...binding, chatType: 'group', chatId: 'c-group', requestId: 'history-1', cursor: null, limit: 10 });

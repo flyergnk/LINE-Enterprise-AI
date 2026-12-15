@@ -59,6 +59,8 @@ export interface DirectMonitorDeps {
   collectNewExternalAttachmentsLocally: (accountId: string, changed: ChangedMessages) => Promise<void>;
   sweepRecoveredExternalAttachments: (accountId: string, signal: AbortSignal) => Promise<void>;
   queueBridgeIdentityProof: (accountId: string, ownMid: string, changed: ChangedMessages) => Promise<void>;
+  /** In-memory marker: the reader of the current run completed its verification for this account. */
+  externalReaderReady: { set(accountId: string): void; clear(accountId: string): void };
 }
 
 export interface DirectMonitorRunInput {
@@ -78,6 +80,7 @@ export function createDirectMonitorRunner(deps: DirectMonitorDeps): (input: Dire
     sourceIdentityDigest: string; checkpoint: Record<string, unknown>; signal: AbortSignal;
     setProgress(progress: ExternalImportProgress): void;
   }): Promise<void> {
+    deps.externalReaderReady.clear(input.accountId);
     const importer = (await ensureOfficialSnapshotImporter())?.readOfficialMonitor;
     let readerReady = false;
     let diagnosticPhase: ExternalMonitorFailurePhase = 'facade_checkpoint_fence';
@@ -113,6 +116,7 @@ export function createDirectMonitorRunner(deps: DirectMonitorDeps): (input: Dire
       onReady: () => {
         if (input.signal.aborted) return;
         readerReady = true;
+        deps.externalReaderReady.set(input.accountId);
         readinessDiagnosticClear = clearExternalMonitorDiagnostic(options.externalMonitorDiagnosticPath);
       },
       onProgress: () => {
@@ -191,6 +195,9 @@ export function createDirectMonitorRunner(deps: DirectMonitorDeps): (input: Dire
       const phase = error instanceof ExternalMonitorDiagnosticFailure && error.phase ? error.phase : diagnosticPhase;
       throw new ExternalMonitorDiagnosticFailure(classifyExternalMonitorFailure(error, stage), stage, externalMonitorFailureDetail(error), phase,
         error instanceof ExternalMonitorDiagnosticFailure ? error.errorCode : safeErrorCode(error));
+    } finally {
+      // The run ended, failed or was aborted: the reader no longer vouches for this account.
+      deps.externalReaderReady.clear(input.accountId);
     }
   }
 

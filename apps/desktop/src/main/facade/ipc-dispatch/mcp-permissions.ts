@@ -1,5 +1,5 @@
 import { realpath } from 'node:fs/promises';
-import type { AgentPermissionRepository, FriendWhitelistRepository, MessageRepository } from '@line-agent/database';
+import type { AccountRepository, AgentPermissionRepository, FriendWhitelistRepository, MessageRepository } from '@line-agent/database';
 import { AGENT_PERMISSIONS } from '@line-agent/contracts';
 import type { IpcEvent, IpcRequest, IpcResult } from '@line-agent/contracts';
 import type { McpService } from '../../services/mcp-service.js';
@@ -11,7 +11,7 @@ import type { AgentApprovalBroker } from '../../services/agent-approval-broker.j
 
 const MCP_PERMISSIONS_REQUEST_TYPE_LIST = [
   'mcpGetStatus', 'mcpLocalClientStatus', 'mcpLocalClientConnect', 'mcpLocalClientDisconnect', 'mcpCallInternalTool',
-  'getAgentPermissions', 'revokeAgentWhitelistUser', 'getAgentPermissionDefaults', 'setAgentPermissionDefault',
+  'getAgentPermissions', 'revokeAgentWhitelistUser', 'grantAgentWhitelistUser', 'getAgentPermissionDefaults', 'setAgentPermissionDefault',
   'getAgentExecutionPolicy', 'setAgentExecutionPolicy', 'decideAgentApproval', 'listPendingAgentApprovals',
   'listAgentToolAllowlist', 'removeAgentToolAllowlistEntry', 'clearAgentToolAllowlist',
   'setAgentPermission', 'setAgentGroupAdmin',
@@ -38,9 +38,10 @@ export interface McpPermissionsDispatchDeps {
     | 'listToolAllowlist' | 'removeToolAllowlistEntry' | 'clearToolAllowlist' | 'setPermission' | 'setGroupAdmin'>;
   workspace: Pick<WorkspaceAuthority, 'current'>;
   chatFolders: Pick<ChatFolderService, 'inspect'>;
-  friendWhitelist: Pick<FriendWhitelistRepository, 'revokeAll'>;
+  friendWhitelist: Pick<FriendWhitelistRepository, 'revokeAll' | 'activate'>;
   approvalBroker: Pick<AgentApprovalBroker, 'decide' | 'listPending'>;
   messages: Pick<MessageRepository, 'listConversationMembers'>;
+  accounts: Pick<AccountRepository, 'getAccount'>;
   publishExecutionPolicyChanged: () => void;
   /** The facade options object. The member is called as a method of this object, as before. */
   options: { publish?: (event: IpcEvent) => void };
@@ -50,7 +51,7 @@ export interface McpPermissionsDispatchDeps {
 /** Serve one MCP or permissions request. An error goes to the caller, which maps it. */
 export async function handleMcpPermissionsRequest(request: McpPermissionsRequest, deps: McpPermissionsDispatchDeps): Promise<IpcResult> {
   const { mcpService, mcpHttpServer, mcpLocalClients, permissionRepository, workspace, chatFolders, friendWhitelist, approvalBroker, messages,
-    publishExecutionPolicyChanged, options, failure } = deps;
+    accounts, publishExecutionPolicyChanged, options, failure } = deps;
   const requestId = request.requestId;
   if (request.type === 'mcpGetStatus') {
     return { type: request.type, requestId, ok: true, status: await mcpService().getStatus(mcpHttpServer().status()) };
@@ -97,6 +98,39 @@ export async function handleMcpPermissionsRequest(request: McpPermissionsRequest
     }
     const revoked = await friendWhitelist.revokeAll(request.accountId, request.targetMid, 'operator');
     return { type: request.type, requestId, ok: true, revoked };
+  }
+  if (request.type === 'grantAgentWhitelistUser') {
+    // Database and audit only: no LINE request and no add-friend call. The schema checks the MID format.
+    // Only the Agent account has a whitelist.
+    if ((await accounts.getAccount(request.accountId))?.productRole !== 'AGENT') {
+      return failure(requestId, 'NOT_AGENT_ACCOUNT', '只有 Agent 帳號可以新增白名單使用者。');
+    }
+    // LINE MIDs are lowercase in the database; an uppercase grant would never match a sender.
+    const targetMid = request.targetMid.toLowerCase();
+    let scope = request.scope;
+    if (scope.kind === 'CHAT') {
+      const { chatType, chatId } = scope;
+      const state = await permissionRepository.getState(request.accountId);
+      if (!state.eligibleChats.some((chat) => chat.chatType === chatType && chat.chatId === chatId)) {
+        return failure(requestId, 'INVALID_CHAT', '這個聊天室不屬於此 Agent 帳號。');
+      }
+      // An ACTIVE ACCOUNT grant already covers the chat: return it. activate returns an existing ACTIVE grant without a write.
+      if (state.subjects.some((subject) => subject.kind === 'USER' && subject.mid === targetMid && subject.grantScope === 'ACCOUNT')) {
+        scope = { kind: 'ACCOUNT' };
+      }
+    }
+    let grant;
+    try {
+      grant = await friendWhitelist.activate(request.accountId, targetMid, 'operator', scope);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'EXTERNAL_MONITOR_READ_ONLY') {
+        return failure(requestId, 'EXTERNAL_MONITOR_READ_ONLY', '外部監控帳號為唯讀，無法新增白名單使用者。');
+      }
+      throw error;
+    }
+    options.publish?.({ type: 'agentPermissionsChanged' });
+    return { type: request.type, requestId, ok: true, grant: { grantId: grant.grantId, scopeKind: grant.scopeKind,
+      chatType: grant.chatType, chatId: grant.chatId, version: grant.version } };
   }
   if (request.type === 'getAgentPermissionDefaults') {
     return { type: request.type, requestId, ok: true, defaults: await permissionRepository.getGlobalDefaults() };

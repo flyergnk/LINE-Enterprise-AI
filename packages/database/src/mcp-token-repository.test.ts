@@ -310,7 +310,8 @@ database('MCP token & audit repository and target/time message queries', () => {
       execute: async ({ principalId, authorizedAccountIds, toolScopes }) => ({ data: { principalId, authorizedAccountIds, toolScopes }, resultCount: 2 }) });
     expect(seen).toEqual({ principalId: 'local-client', authorizedAccountIds: ['account-admin', 'account-agent'],
       toolScopes: [...MCP_TOOL_NAMES, 'list_send_targets', 'send_to_target', 'read_message_attachment', 'get_chat_notes', 'todo_list', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule',
-        'wait_for_admin_reply', 'list_admin_replies', 'close_session', 'register_acp_bot', 'get_acp_bot_registration'] });
+        'wait_for_admin_reply', 'list_admin_replies', 'close_session', 'official_line_find_chat', 'official_line_send', 'official_line_delete_message',
+        'official_line_get_call_state', 'official_line_answer_call', 'official_line_decline_call', 'official_line_hang_up', 'official_line_set_camera', 'official_line_open_call_stream', 'register_acp_bot', 'get_acp_bot_registration'] });
     const row = (await tokens.listAuditRecords(10)).find((entry) => entry.principalId === 'local-client' && entry.action === 'TOOL_CALLED');
     expect(row).toMatchObject({ tokenId: null, initiator: 'external_agent', toolName: 'list_targets',
       accountScopes: ['account-admin', 'account-agent'], grantVersion: null, disposition: 'ALLOWED', resultCount: 2 });

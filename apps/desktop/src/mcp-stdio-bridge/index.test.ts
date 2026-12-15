@@ -106,8 +106,9 @@ describe('stdio MCP bridge', () => {
     const { server, url } = await listen((request, response) => {
       let body = ''; request.setEncoding('utf8'); request.on('data', (chunk) => { body += chunk; }); request.on('end', () => {
         const id = JSON.parse(body).id;
-        response.statusCode = id === 1 ? 401 : id === 2 ? 409 : id === 3 ? 500 : 202;
-        response.end('failure');
+        response.statusCode = id === 1 ? 401 : id === 2 ? 409 : id === 3 ? 500 : id === 4 ? 403 : 202;
+        // Id 4: a JSON-RPC error of the server keeps its code and data.
+        response.end(id === 4 ? JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32003, message: 'denied', data: { code: 'PERMISSION_DENIED' } } }) : 'failure');
       });
     });
     const child = launch(url);
@@ -116,6 +117,8 @@ describe('stdio MCP bridge', () => {
       child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method: 'request' })}\n`);
       expect(JSON.parse(await output.next())).toMatchObject({ id, error: { code: -32000, message: `HTTP ${status}` } });
     }
+    child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'request' })}\n`);
+    expect(JSON.parse(await output.next())).toEqual({ jsonrpc: '2.0', id: 4, error: { code: -32003, message: 'denied', data: { code: 'PERMISSION_DENIED' } } });
     child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notification' })}\n`);
     child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'too-large' }).slice(0, -1)}${' '.repeat(70_000)} }\n`);
     expect(JSON.parse(await output.next())).toMatchObject({ id: 8, error: { code: -32000 } });

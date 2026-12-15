@@ -2,7 +2,7 @@
   "name": "@line-agent/desktop",
   "private": true,
   "type": "module",
-  "version": "1.0.563",
+  "version": "1.0.581",
   "description": "Windows desktop console for LINE account automation with subscription agent CLIs",
   "author": "LINE Agent Assistant contributors",
   "main": "dist/main.js",
@@ -11,6 +11,8 @@
     "start": "electron .",
     "build": "node scripts/build.mjs",
     "build:native:js-external-reader": "node scripts/build-js-external-reader.mjs",
+    "build:native:line-uia": "node scripts/build-line-uia.mjs",
+    "build:native:line-media": "node scripts/build-line-media.mjs",
     "verify:desktop-lifecycle": "node scripts/desktop-lifecycle-verify.mjs",
     "typecheck": "tsc --noEmit --project tsconfig.json",
     "test": "vitest run src"
@@ -22,13 +24,15 @@
     "lucide-react": "^0.468.0",
     "qrcode": "1.5.4",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "@testing-library/react": "^16.3.3",
     "@types/qrcode": "1.5.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^5.2.0",
     "electron": "^44.7.2",
     "esbuild": "^0.25.12",

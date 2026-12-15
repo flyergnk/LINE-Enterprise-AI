@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addCodexManagedBlock, removeCodexManagedBlock, updateClaudeManagedEntry, writeClientConfig, McpLocalClients, type LocalClientKind } from './mcp-local-clients.js';
+import { McpBridgeInstall } from './mcp-bridge-install.js';
 
 const roots: string[] = [];
 async function tempFile(name: string, contents?: string): Promise<string> {
@@ -81,9 +82,15 @@ describe('McpLocalClients lifecycle', () => {
       probes.push({ endpoint: String(endpoint), headers: init.headers as Record<string, string> });
       return { ok: true, json: async () => ({ jsonrpc: '2.0', id: 'local-client-status', result: {} }) };
     }));
-    const service = new McpLocalClients({ claudeConfigPath, codexConfigPath,
-      execPath: 'C:/Program Files/Electron/electron.exe', bridgePath: 'C:/app/dist/mcp-stdio-bridge.js', getPort: () => 38500 });
-    return { service, file, probes };
+    const exe = path.join(root, 'bridge', 'runtime.exe');
+    const script = path.join(root, 'bridge', 'mcp-stdio-bridge.js');
+    await mkdir(path.dirname(exe), { recursive: true });
+    await writeFile(exe, 'exe', 'utf8');
+    await writeFile(script, 'script', 'utf8');
+    const ensure = vi.fn(async () => ({ command: exe, bridgePath: script }));
+    const removeOldRuntimes = vi.fn(async () => undefined);
+    const service = new McpLocalClients({ claudeConfigPath, codexConfigPath, bridge: { ensure, removeOldRuntimes }, getPort: () => 38500 });
+    return { service, file, probes, exe, script, ensure, removeOldRuntimes };
   }
 
   it('reconnects by replacing the single managed entry, with no token in the config', async () => {
@@ -117,7 +124,13 @@ describe('McpLocalClients lifecycle', () => {
   });
 
   it('reads an old Claude Desktop entry with LINEJS_MCP_TOKEN as connected and rewrites it without the token', async () => {
-    const old = JSON.stringify({ mcpServers: { linejs: { command: 'x', args: ['y'], env: { LINEJS_MCP_URL: 'http://127.0.0.1:38500/mcp', LINEJS_MCP_TOKEN: 'la_mcp_old' } } } });
+    const dir = await mkdtemp(path.join(tmpdir(), 'linejs-mcp-old-'));
+    roots.push(dir);
+    const oldExe = path.join(dir, 'old.exe');
+    const oldScript = path.join(dir, 'old.js');
+    await writeFile(oldExe, 'x', 'utf8');
+    await writeFile(oldScript, 'y', 'utf8');
+    const old = JSON.stringify({ mcpServers: { linejs: { command: oldExe, args: [oldScript], env: { LINEJS_MCP_URL: 'http://127.0.0.1:38500/mcp', LINEJS_MCP_TOKEN: 'la_mcp_old' } } } });
     const { service, file } = await setup('claude-desktop', old);
     expect((await service.status()).find((item) => item.client === 'claude-desktop')).toEqual({ client: 'claude-desktop', installed: true, connected: true });
     await service.connect('claude-desktop');
@@ -155,12 +168,12 @@ describe('McpLocalClients lifecycle', () => {
   });
 
   it('writes Claude Desktop stdio config with no token and disconnects only the managed entry', async () => {
-    const { service, file } = await setup('claude-desktop', '{"other":true,"mcpServers":{"keep":{"command":"keep"}}}');
+    const { service, file, exe, script } = await setup('claude-desktop', '{"other":true,"mcpServers":{"keep":{"command":"keep"}}}');
     await service.connect('claude-desktop');
     const connected = JSON.parse(await readFile(file, 'utf8'));
     expect(connected.other).toBe(true);
     expect(connected.mcpServers.keep).toEqual({ command: 'keep' });
-    expect(connected.mcpServers.linejs).toEqual({ command: 'C:/Program Files/Electron/electron.exe', args: ['C:/app/dist/mcp-stdio-bridge.js'],
+    expect(connected.mcpServers.linejs).toEqual({ command: exe, args: [script],
       env: { ELECTRON_RUN_AS_NODE: '1', LINEJS_MCP_URL: 'http://127.0.0.1:38500/mcp' } });
     await service.disconnect('claude-desktop');
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ other: true, mcpServers: { keep: { command: 'keep' } } });
@@ -184,5 +197,89 @@ describe('McpLocalClients lifecycle', () => {
     const { service, file } = await setup('codex', '');
     await import('node:fs/promises').then(({ rm }) => rm(path.dirname(file), { recursive: true, force: true }));
     await expect(service.connect('codex')).rejects.toThrow('not installed');
+  });
+
+  it('refreshClaudeDesktopEntry rewrites a managed entry with other paths and keeps the other keys', async () => {
+    const old = JSON.stringify({ other: true, mcpServers: { keep: { command: 'keep' },
+      linejs: { command: 'C:/old/app.exe', args: ['C:/old/dist/mcp-stdio-bridge.js'], env: { ELECTRON_RUN_AS_NODE: '1', LINEJS_MCP_URL: 'http://127.0.0.1:38500/mcp' } } } });
+    const { service, file, exe, script, removeOldRuntimes } = await setup('claude-desktop', old);
+    expect(await service.refreshClaudeDesktopEntry()).toBe(true);
+    expect(removeOldRuntimes).toHaveBeenCalled();
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ other: true, mcpServers: { keep: { command: 'keep' },
+      linejs: { command: exe, args: [script], env: { ELECTRON_RUN_AS_NODE: '1', LINEJS_MCP_URL: 'http://127.0.0.1:38500/mcp' } } } });
+    expect(await service.refreshClaudeDesktopEntry()).toBe(false);
+  });
+
+  it.each([
+    ['a missing file', ''],
+    ['broken JSON', '{ broken'],
+    ['a config with no linejs', '{"mcpServers":{"keep":{"command":"keep"}}}'],
+    ['an unmanaged linejs entry', '{"mcpServers":{"linejs":{"command":"node","args":["server.js"]}}}'],
+  ])('refreshClaudeDesktopEntry leaves %s unchanged and does not call ensure', async (_label, initial) => {
+    const { service, file, ensure, removeOldRuntimes } = await setup('claude-desktop', initial);
+    expect(await service.refreshClaudeDesktopEntry()).toBe(false);
+    expect(await readFile(file, 'utf8').catch(() => '')).toBe(initial);
+    expect(ensure).not.toHaveBeenCalled();
+    expect(removeOldRuntimes).not.toHaveBeenCalled();
+  });
+
+  it('refreshClaudeDesktopEntry writes nothing when the entry is removed while ensure runs', async () => {
+    const old = JSON.stringify({ mcpServers: { keep: { command: 'keep' },
+      linejs: { command: 'C:/old/app.exe', args: ['C:/old/dist/mcp-stdio-bridge.js'], env: { LINEJS_MCP_URL: 'http://127.0.0.1:38500/mcp' } } } });
+    const { service, file, ensure, exe, script, removeOldRuntimes } = await setup('claude-desktop', old);
+    const removed = '{"mcpServers":{"keep":{"command":"keep"}}}';
+    ensure.mockImplementation(async () => { await writeFile(file, removed, 'utf8'); return { command: exe, bridgePath: script }; });
+    expect(await service.refreshClaudeDesktopEntry()).toBe(false);
+    expect(await readFile(file, 'utf8')).toBe(removed);
+    expect(removeOldRuntimes).not.toHaveBeenCalled();
+  });
+
+  it('reports disconnected when the command file of the Claude Desktop entry does not exist', async () => {
+    const { service, file, script } = await setup('claude-desktop', '');
+    await writeFile(file, JSON.stringify({ mcpServers: { linejs: { command: path.join(path.dirname(script), 'missing.exe'), args: [script],
+      env: { LINEJS_MCP_URL: 'http://127.0.0.1:38500/mcp' } } } }), 'utf8');
+    expect((await service.status()).find((item) => item.client === 'claude-desktop')).toMatchObject({ connected: false });
+  });
+});
+
+describe('McpBridgeInstall', () => {
+  it('copies the bridge layout, skips a second exe copy, replaces a changed script, removes old runtimes and cleans up a failed verify', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'linejs-mcp-install-'));
+    roots.push(base);
+    const sourceDir = path.join(base, 'src');
+    await mkdir(sourceDir, { recursive: true });
+    const sourceExecPath = path.join(sourceDir, 'app.exe');
+    const sourceBridgePath = path.join(sourceDir, 'mcp-stdio-bridge.js');
+    await writeFile(sourceExecPath, 'exe');
+    await writeFile(sourceBridgePath, 'script-1');
+    await writeFile(path.join(sourceDir, 'icudtl.dat'), 'icu');
+    await writeFile(path.join(sourceDir, 'v8_context_snapshot.bin'), 'v8');
+    const root = path.join(base, 'mcp-bridge');
+    const oldRuntime = path.join(root, 'runtime-0.0.1');
+    await mkdir(oldRuntime, { recursive: true });
+    await writeFile(path.join(oldRuntime, 'linejs-mcp-bridge.exe'), 'old');
+    const verifyRuntime = vi.fn(async () => undefined);
+    const install = new McpBridgeInstall({ root, sourceExecPath, sourceBridgePath, runtimeVersion: '1.2.3', verifyRuntime });
+    const launch = await install.ensure();
+    const runtime = path.join(root, 'runtime-1.2.3');
+    expect(launch).toEqual({ command: path.join(runtime, 'linejs-mcp-bridge.exe'), bridgePath: path.join(root, 'mcp-stdio-bridge.js') });
+    expect(await readFile(launch.bridgePath, 'utf8')).toBe('script-1');
+    expect(await readFile(path.join(runtime, 'icudtl.dat'), 'utf8')).toBe('icu');
+    expect(await readFile(path.join(runtime, 'v8_context_snapshot.bin'), 'utf8')).toBe('v8');
+    expect(await readFile(launch.command, 'utf8')).toBe('exe');
+    expect(verifyRuntime).toHaveBeenCalledTimes(1);
+    expect(await stat(oldRuntime).then(() => true, () => false)).toBe(true);
+    await install.removeOldRuntimes();
+    expect(await stat(oldRuntime).then(() => true, () => false)).toBe(false);
+    await install.ensure();
+    expect(verifyRuntime).toHaveBeenCalledTimes(1);
+    await writeFile(sourceBridgePath, 'script-2');
+    await install.ensure();
+    expect(await readFile(launch.bridgePath, 'utf8')).toBe('script-2');
+
+    const failing = new McpBridgeInstall({ root: path.join(base, 'fail'), sourceExecPath, sourceBridgePath, runtimeVersion: '9.9.9',
+      verifyRuntime: async () => { throw Object.assign(new Error('bad'), { code: 'LOCAL_MCP_BRIDGE_RUNTIME_INVALID' }); } });
+    await expect(failing.ensure()).rejects.toMatchObject({ code: 'LOCAL_MCP_BRIDGE_RUNTIME_INVALID' });
+    expect(await readdir(path.join(base, 'fail', 'runtime-9.9.9')).then((names) => names.filter((name) => name.endsWith('.exe')))).toEqual([]);
   });
 });

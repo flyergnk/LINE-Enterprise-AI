@@ -13,6 +13,8 @@ import type { ExternalSessionService } from '../external-session-service.js';
 import type { AgentScheduleService } from '../agent-schedule-service.js';
 import type { AgentTaskToolStore } from '../agent-task-tools.js';
 import type { CodexAssistInput, CodexAssistResult } from '../codex-assist-service.js';
+import type { OfficialLineCallTools } from '../official-line-call/index.js';
+import type { DeleteMessageRequest, DeleteMessageResult, FindChatRequest, FindChatResult, SendItemsRequest, SendItemsResult } from '../official-line-control/index.js';
 import type { McpChatResourceReader } from '../mcp-chat-resource-reader.js';
 import type { MessageAttachmentAccess } from '../mcp-attachment-read.js';
 
@@ -103,6 +105,22 @@ export interface McpServiceOptions {
   tasks?: AgentTaskToolStore;
   /** The MCP server registration behind the four MCP extension tools; absent means the tools are never offered. */
   mcpExtensions?: McpExtensionAccess;
+  /**
+   * The official LINE control module behind official_line_find_chat (commercial module, product-editions.md). Absent means the tool is never
+   * offered and a call is refused with SCOPE_DENIED. The module is called through its entry file only.
+   */
+  officialLineControl?: {
+    findChat(input: FindChatRequest, signal: AbortSignal): Promise<FindChatResult>;
+    /** official_line_send: the signal is the MCP connection; an item that has started runs to its end. */
+    sendItems(input: SendItemsRequest, signal: AbortSignal): Promise<SendItemsResult>;
+    /** official_line_delete_message: one community message; the signal is the MCP connection; a delete that has started runs to its end. */
+    deleteMessage(input: DeleteMessageRequest, signal: AbortSignal): Promise<DeleteMessageResult>;
+  };
+  /**
+   * The official LINE call service behind the six official_line_*call* tools (official-line-call.md). Absent means the tools are never offered
+   * and a call is refused with SCOPE_DENIED. The module is called through its entry file only.
+   */
+  officialLineCall?: OfficialLineCallTools | undefined;
   /** The Codex CLI behind codex_assist; absent means the tool is never offered. */
   codexAssist?: { run(input: CodexAssistInput): Promise<CodexAssistResult> };
   /** Download folders behind list/add/set/remove_chat_download_folder(s); absent means the tools are never offered. */

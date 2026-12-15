@@ -48,6 +48,7 @@ export type WorkRecord = { id: string; title: string; status: 'todo' | 'doing' |
 export type DesktopServiceFacade = {
   dispatch(request: IpcRequest, signal?: AbortSignal): Promise<IpcResult>;
   openAttachment(attachmentId: string, senderId?: number): Promise<boolean>;
+  revealAttachment(attachmentId: string, senderId?: number): Promise<boolean>;
   openStoredAttachmentsFolder?(key: ConversationKey): Promise<boolean>;
   downloadAttachment(key: WritableConversationKey, attachmentId: string): Promise<boolean>;
   handleLineMedia?(target: LineMediaTarget, signal?: AbortSignal): Promise<Response>;
@@ -108,6 +109,7 @@ export function createDisconnectedFacade(reason = '服務尚未接入；請完�
     async listStoredAttachmentSenders() { return { senders: [] }; },
     async listAgentStatuses() { return []; },
     async openAttachment() { return false; },
+    async revealAttachment() { return false; },
     async downloadAttachment() { return false; },
     async listWorkRecords() { return []; },
     async listFriends() { return []; },

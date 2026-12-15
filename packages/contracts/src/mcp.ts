@@ -399,13 +399,179 @@ export const LIST_SEND_TARGETS_TOOL_NAME = 'list_send_targets' as const;
 export const SEND_TO_TARGET_TOOL_NAME = 'send_to_target' as const;
 /** Internal-only tool: gives an Agent job a local copy of one message attachment. Never part of McpToolNameSchema. */
 export const READ_MESSAGE_ATTACHMENT_TOOL_NAME = 'read_message_attachment' as const;
+
+/**
+ * Official LINE control (docs/architecture/official-line-control.md): finds one chat of the Primary Admin in the official Windows LINE
+ * client and opens it. Never part of McpToolNameSchema; an ACP bot gets it through its tool scopes only: the principal rule lives in
+ * McpTokenRepository (`mayUseOfficialLineControl`).
+ */
+export const OFFICIAL_LINE_FIND_CHAT_TOOL_NAME = 'official_line_find_chat' as const;
+export const OFFICIAL_LINE_FIND_CHAT_TITLE_MAX_CHARS = 1000;
+export const OfficialLineFindChatInputSchema = z.strictObject({
+  /** `chatType` of one row of `list_targets` for the Primary Admin account. */
+  chatType: ChatTypeSchema,
+  /** `chatId` of the same row. */
+  chatId: z.string().min(1).max(256),
+  /** `conversationTitle` of the same row. */
+  title: z.string().min(1).max(OFFICIAL_LINE_FIND_CHAT_TITLE_MAX_CHARS).refine((value) => value.trim().length > 0),
+});
+export type OfficialLineFindChatInput = z.infer<typeof OfficialLineFindChatInputSchema>;
+/** The chat is open in the official LINE client. */
+export const OfficialLineFindChatOpenedSchema = z.strictObject({
+  title: z.string().min(1),
+  /** `main`: the chat is in the main window. `separate`: the chat is in its own window. */
+  window: z.enum(['main', 'separate']),
+  /** True when the chat was already open before this call. */
+  alreadyOpen: z.boolean(),
+  /** `exact` or `group_suffix`; null when the chat was already open. */
+  titleMatch: z.string().nullable(),
+  /** `one_to_one`, `group` or `unknown`; null when the chat was already open. */
+  chatKind: z.string().nullable(),
+  /** True when the app compared the latest messages of the chat with the local record. */
+  contentVerified: z.boolean(),
+  lineVersion: z.string().nullable(),
+});
+/** The call failed. `code` is the code of the failing step; `cause` keeps the code of the lower component. */
+export const OfficialLineFindChatErrorSchema = z.strictObject({
+  error: z.strictObject({
+    code: z.string().min(1).max(128),
+    cause: z.string().min(1).max(512).optional(),
+    lineVersion: z.string().min(1).max(64).optional(),
+  }),
+});
+export const OfficialLineFindChatOutputSchema = z.union([OfficialLineFindChatOpenedSchema, OfficialLineFindChatErrorSchema]);
+export type OfficialLineFindChatOutput = z.infer<typeof OfficialLineFindChatOutputSchema>;
+
+/**
+ * Official LINE control: sends text, mentions, images and files to one chat as the Primary Admin through the official LINE client.
+ * Same principal rule as the find tool; never part of McpToolNameSchema.
+ */
+export const OFFICIAL_LINE_SEND_TOOL_NAME = 'official_line_send' as const;
+export const OFFICIAL_LINE_SEND_MAX_ITEMS = 10;
+export const OFFICIAL_LINE_SEND_TEXT_MAX_CHARS = 10000;
+export const OFFICIAL_LINE_SEND_PATH_MAX_CHARS = 1024;
+const OFFICIAL_LINE_SEND_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/;
+export const OfficialLineSendTextItemSchema = z.strictObject({
+  type: z.literal('text'),
+  text: z.string().min(1).max(OFFICIAL_LINE_SEND_TEXT_MAX_CHARS)
+    .refine((value) => value.trim().length > 0)
+    .refine((value) => !OFFICIAL_LINE_SEND_CONTROL_CHARACTERS.test(value)),
+});
+export const OfficialLineSendFileItemSchema = z.strictObject({
+  type: z.literal('file'),
+  path: z.string().min(1).max(OFFICIAL_LINE_SEND_PATH_MAX_CHARS)
+    .refine((value) => value.trim().length > 0)
+    .refine((value) => !OFFICIAL_LINE_SEND_CONTROL_CHARACTERS.test(value)),
+});
+export const OfficialLineSendItemSchema = z.discriminatedUnion('type', [OfficialLineSendTextItemSchema, OfficialLineSendFileItemSchema]);
+export const OfficialLineSendInputSchema = z.strictObject({
+  /** `chatType` of one row of `list_targets` for the Primary Admin account. */
+  chatType: ChatTypeSchema,
+  /** `chatId` of the same row. */
+  chatId: z.string().min(1).max(256),
+  /** `conversationTitle` of the same row. */
+  title: z.string().min(1).max(OFFICIAL_LINE_FIND_CHAT_TITLE_MAX_CHARS).refine((value) => value.trim().length > 0),
+  items: z.array(OfficialLineSendItemSchema).min(1).max(OFFICIAL_LINE_SEND_MAX_ITEMS),
+});
+export type OfficialLineSendInput = z.infer<typeof OfficialLineSendInputSchema>;
+export const OFFICIAL_LINE_SEND_STATES = ['sent', 'failed', 'unknown', 'denied', 'rejected', 'expired', 'skipped'] as const;
+export const OfficialLineSendItemResultSchema = z.strictObject({
+  index: z.number().int().min(0).max(OFFICIAL_LINE_SEND_MAX_ITEMS - 1),
+  state: z.enum(OFFICIAL_LINE_SEND_STATES),
+  code: z.string().min(1).max(128).optional(),
+  cause: z.string().min(1).max(512).optional(),
+});
+export type OfficialLineSendItemResult = z.infer<typeof OfficialLineSendItemResultSchema>;
+/** Every item has a result, in item order. */
+export const OfficialLineSendResultsSchema = z.strictObject({ results: z.array(OfficialLineSendItemResultSchema).min(1).max(OFFICIAL_LINE_SEND_MAX_ITEMS) });
+/** The call stopped before any item ran (`results` empty), or the send log could not be written (`results` keeps the real result of each item). */
+export const OfficialLineSendErrorSchema = z.strictObject({
+  error: z.strictObject({
+    code: z.string().min(1).max(128),
+    cause: z.string().min(1).max(512).optional(),
+    results: z.array(OfficialLineSendItemResultSchema).max(OFFICIAL_LINE_SEND_MAX_ITEMS).optional(),
+  }),
+});
+export const OfficialLineSendOutputSchema = z.union([OfficialLineSendResultsSchema, OfficialLineSendErrorSchema]);
+export type OfficialLineSendOutput = z.infer<typeof OfficialLineSendOutputSchema>;
+
+/**
+ * Official LINE control: deletes one text message of a community for all members through the official LINE client.
+ * Same principal rule as the find and send tools; never part of McpToolNameSchema.
+ * One call is one message. Only a `community` chat can take a delete (the module refuses any other chat type).
+ */
+export const OFFICIAL_LINE_DELETE_MESSAGE_TOOL_NAME = 'official_line_delete_message' as const;
+export const OfficialLineDeleteMessageInputSchema = z.strictObject({
+  /** `conversationTitle` of the row of `list_targets`. */
+  title: z.string().min(1).max(OFFICIAL_LINE_FIND_CHAT_TITLE_MAX_CHARS).refine((value) => value.trim().length > 0),
+  chatType: ChatTypeSchema,
+  chatId: z.string().min(1).max(256),
+  /** `messageId` of the message from `query_target_messages`. */
+  messageId: z.string().min(1).max(200),
+});
+export type OfficialLineDeleteMessageInput = z.infer<typeof OfficialLineDeleteMessageInputSchema>;
+/** The message is deleted (the deletion was confirmed in the official LINE client). */
+export const OfficialLineDeleteMessageDeletedSchema = z.strictObject({ ok: z.literal(true), result: z.literal('deleted') });
+/**
+ * The call did not delete the message. `state` is the state of the item in the send log (present when the call reached the send log).
+ * `result` is present only with `official_line_send_log_write_failed`: it keeps the real state of the item.
+ */
+export const OfficialLineDeleteMessageFailedSchema = z.strictObject({
+  ok: z.literal(false),
+  state: z.enum(OFFICIAL_LINE_SEND_STATES).optional(),
+  code: z.string().min(1).max(128),
+  cause: z.string().min(1).max(512).optional(),
+  result: z.strictObject({
+    state: z.enum(OFFICIAL_LINE_SEND_STATES),
+    code: z.string().min(1).max(128).optional(),
+    cause: z.string().min(1).max(512).optional(),
+  }).optional(),
+});
+export const OfficialLineDeleteMessageOutputSchema = z.union([OfficialLineDeleteMessageDeletedSchema, OfficialLineDeleteMessageFailedSchema]);
+export type OfficialLineDeleteMessageOutput = z.infer<typeof OfficialLineDeleteMessageOutputSchema>;
+
+/**
+ * Official LINE call tools (docs/architecture/official-line-call.md): read the state of the current call of the official LINE client and
+ * control it. Same principal rule as the find, send and delete tools (the tool names are in OFFICIAL_LINE_TOOL_NAMES).
+ * Port of the six call tools of LineBridge. The inputs are the same as in the original, with the prefix `official_line_` on the names.
+ */
+export const OFFICIAL_LINE_GET_CALL_STATE_TOOL_NAME = 'official_line_get_call_state' as const;
+export const OFFICIAL_LINE_ANSWER_CALL_TOOL_NAME = 'official_line_answer_call' as const;
+export const OFFICIAL_LINE_DECLINE_CALL_TOOL_NAME = 'official_line_decline_call' as const;
+export const OFFICIAL_LINE_HANG_UP_TOOL_NAME = 'official_line_hang_up' as const;
+export const OFFICIAL_LINE_SET_CAMERA_TOOL_NAME = 'official_line_set_camera' as const;
+export const OFFICIAL_LINE_OPEN_CALL_STREAM_TOOL_NAME = 'official_line_open_call_stream' as const;
+export const OFFICIAL_LINE_CALL_TOOL_NAMES = [
+  OFFICIAL_LINE_GET_CALL_STATE_TOOL_NAME, OFFICIAL_LINE_ANSWER_CALL_TOOL_NAME, OFFICIAL_LINE_DECLINE_CALL_TOOL_NAME,
+  OFFICIAL_LINE_HANG_UP_TOOL_NAME, OFFICIAL_LINE_SET_CAMERA_TOOL_NAME, OFFICIAL_LINE_OPEN_CALL_STREAM_TOOL_NAME,
+] as const;
+export type OfficialLineCallToolName = (typeof OFFICIAL_LINE_CALL_TOOL_NAMES)[number];
+/** The four call tools that wait for a UIA action in the official LINE client (up to 30 s, then up to 8 s for a refresh). */
+export const OFFICIAL_LINE_CALL_ACTION_TOOL_NAMES = [
+  OFFICIAL_LINE_ANSWER_CALL_TOOL_NAME, OFFICIAL_LINE_DECLINE_CALL_TOOL_NAME, OFFICIAL_LINE_HANG_UP_TOOL_NAME, OFFICIAL_LINE_SET_CAMERA_TOOL_NAME,
+] as const;
+/** All nine official LINE tools: find, send, delete and the six call tools. They share one principal rule (McpTokenRepository). */
+export const OFFICIAL_LINE_TOOL_NAMES: readonly string[] = [
+  OFFICIAL_LINE_FIND_CHAT_TOOL_NAME, OFFICIAL_LINE_SEND_TOOL_NAME, OFFICIAL_LINE_DELETE_MESSAGE_TOOL_NAME, ...OFFICIAL_LINE_CALL_TOOL_NAMES,
+];
+const OfficialLineCallIdSchema = z.string().min(1).max(100);
+export const OfficialLineCallToolInputSchemas = {
+  official_line_get_call_state: z.strictObject({}),
+  official_line_answer_call: z.strictObject({ callId: OfficialLineCallIdSchema, camera: z.boolean().optional() }),
+  official_line_decline_call: z.strictObject({ callId: OfficialLineCallIdSchema }),
+  official_line_hang_up: z.strictObject({ callId: OfficialLineCallIdSchema }),
+  official_line_set_camera: z.strictObject({ callId: OfficialLineCallIdSchema, on: z.boolean() }),
+  official_line_open_call_stream: z.strictObject({ callId: OfficialLineCallIdSchema }),
+} as const;
+
 /**
  * The linejs MCP tools that an ACP bot token can be given (docs/architecture/acp-bots.md). The settings page and the `/權限` command offer
- * this one list. The two ACP registration tools are not in it.
+ * this one list. The two ACP registration tools are not in it. The nine official LINE tools are in it: a token reaches one of them only
+ * when its tool scopes include the name.
  */
 export const ACP_BOT_OFFERED_TOOL_NAMES: readonly string[] = [
   ...McpToolNameSchema.options, LIST_SEND_TARGETS_TOOL_NAME, SEND_TO_TARGET_TOOL_NAME, READ_MESSAGE_ATTACHMENT_TOOL_NAME,
-  GET_CHAT_NOTES_TOOL_NAME, TODO_LIST_TOOL_NAME, ...SCHEDULE_TOOL_NAMES, ...EXTERNAL_SESSION_TOOL_NAMES,
+  GET_CHAT_NOTES_TOOL_NAME, TODO_LIST_TOOL_NAME, ...SCHEDULE_TOOL_NAMES, ...EXTERNAL_SESSION_TOOL_NAMES, ...OFFICIAL_LINE_TOOL_NAMES,
 ];
 /** Internal-only tool: returns the rules for a LINE chat summary (linejs-summary), with the chat rule of one chat when given. */
 export const GET_SUMMARY_GUIDE_TOOL_NAME = 'get_summary_guide' as const;
@@ -464,7 +630,7 @@ export interface SaveMessageAttachmentOutput {
   result: SaveAttachmentResult;
 }
 export const McpInternalToolNameSchema = z.enum([
-  ...McpToolNameSchema.options, CODEX_ASSIST_TOOL_NAME, DELETE_FILES_TOOL_NAME, SAVE_MESSAGE_ATTACHMENT_TOOL_NAME, AGENT_ROOM_HISTORY_TOOL_NAME, LIST_SEND_TARGETS_TOOL_NAME, SEND_TO_TARGET_TOOL_NAME, READ_MESSAGE_ATTACHMENT_TOOL_NAME,
+  ...McpToolNameSchema.options, OFFICIAL_LINE_FIND_CHAT_TOOL_NAME, OFFICIAL_LINE_SEND_TOOL_NAME, OFFICIAL_LINE_DELETE_MESSAGE_TOOL_NAME, ...OFFICIAL_LINE_CALL_TOOL_NAMES, CODEX_ASSIST_TOOL_NAME, DELETE_FILES_TOOL_NAME, SAVE_MESSAGE_ATTACHMENT_TOOL_NAME, AGENT_ROOM_HISTORY_TOOL_NAME, LIST_SEND_TARGETS_TOOL_NAME, SEND_TO_TARGET_TOOL_NAME, READ_MESSAGE_ATTACHMENT_TOOL_NAME,
   GET_SUMMARY_GUIDE_TOOL_NAME, SET_SUMMARY_GUIDE_TOOL_NAME, GET_CHAT_RULES_TOOL_NAME, SET_CHAT_RULES_TOOL_NAME, ...CHAT_NOTES_TOOL_NAMES, ...TODO_TOOL_NAMES, ...SCHEDULE_TOOL_NAMES, ...AGENT_TASK_TOOL_NAMES, ...CHAT_DOWNLOAD_FOLDER_TOOL_NAMES, ...EXTERNAL_SESSION_TOOL_NAMES, FORWARD_TO_SESSION_TOOL_NAME, ...REPLY_PLAN_TOOL_NAMES, ...AGENT_MEMORY_TOOL_NAMES, ...AGENT_WORKER_TOOL_NAMES, ...ACP_BOT_TOOL_NAMES, ...AGENT_MCP_EXTENSION_TOOL_NAMES,
 ]);
 export type McpInternalToolName = z.infer<typeof McpInternalToolNameSchema>;

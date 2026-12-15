@@ -15,7 +15,7 @@ export const AUDIT_ACTIONS = [
   'free_mode_judge', 'free_mode_interrupt', 'bridge_message_verify', 'app_auto_update', 'chat_rules_restored',
   'agent_reply_audit', 'local_media_cache_extract', 'log_export', 'restart_command',
   'external_import_purge', 'acp_bot_start', 'acp_bot_stop', 'acp_bot_turn', 'acp_bot_permission',
-  'acp_bot_settings_change', 'community_member_grant_change', 'line_watchdog',
+  'acp_bot_settings_change', 'community_member_grant_change', 'line_watchdog', 'official_line_setting_change',
 ] as const;
 export type AuditAction = typeof AUDIT_ACTIONS[number];
 export const AUDIT_INITIATORS = ['user', 'system', 'worker'] as const;

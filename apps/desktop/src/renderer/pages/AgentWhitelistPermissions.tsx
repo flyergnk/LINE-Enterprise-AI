@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AGENT_PERMISSIONS } from '@line-agent/contracts';
 import type { AgentPermissionsView, AgentPermissionId, AgentPermissionRule, IpcResult } from '@line-agent/contracts';
 import type { DesktopApi } from '../../preload/api.js';
+import { AgentWhitelistAddDialog, type WhitelistAddScope } from './AgentWhitelistAddDialog.js';
 
 type Effect = 'ALLOW' | 'DENY';
 type Choice = Effect | 'INHERIT';
@@ -66,6 +67,7 @@ export function AgentWhitelistPermissions({ api, accountId, fixedChat, notWhitel
   const [groupMembers, setGroupMembers] = useState<{ key: string; mids: ReadonlySet<string> } | null>(null);
   const [saving, setSaving] = useState<ReadonlySet<string>>(new Set());
   const [revoking, setRevoking] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
   const requestSeq = useRef(0);
   const revokePendingRef = useRef(false);
   const defaultsSeq = useRef(0);
@@ -219,6 +221,19 @@ export function AgentWhitelistPermissions({ api, accountId, fixedChat, notWhitel
     } finally { revokePendingRef.current = false; setRevoking(false); }
   }
 
+  /** After a grant is written: close the dialog, reload the permissions, and select the user and the scope of the grant. */
+  async function handleAdded(mid: string, added: WhitelistAddScope) {
+    const id = accountId;
+    setAddOpen(false);
+    const refreshed = await load(id);
+    // A null result means a later load superseded this one; the grant is written, so the selection still applies.
+    if (id !== accountRef.current) return;
+    if (added.kind === 'ACCOUNT') setScopeMode('direct');
+    else { setScopeMode('group'); setGroupKey(`${added.chatType}:${added.chatId}`); }
+    setSubjectMid(mid);
+    setMessage({ kind: 'notice', text: desktopText('wlAddDone', { arg0: refreshed?.subjects.find((subject) => subject.kind === 'USER' && subject.mid === mid)?.displayName || mid }) });
+  }
+
   const messageSlot = <div className="perm-message-slot">{message && <div className={message.kind === 'error' ? 'error-banner' : 'inline-notice'} role={message.kind === 'error' ? 'alert' : 'status'}>{generatedMessageText(message.text)}</div>}</div>;
 
   const fixedDirect = fixedChat?.chatType === 'direct';
@@ -320,11 +335,17 @@ export function AgentWhitelistPermissions({ api, accountId, fixedChat, notWhitel
   return <section className="panel perm-settings perm-whitelist-card" aria-labelledby="whitelist-settings-title" aria-busy={loading}>
     <div className="perm-whitelist-header">
       <h2 className="perm-card-title" id="whitelist-settings-title">{desktopText('allowlistPermissions')}</h2>
-      <div className="perm-scope-mode" role="radiogroup" aria-label={desktopText('chatScope')}>
-        <button type="button" role="radio" aria-checked={scopeMode === 'group'} className={`perm-subject${scopeMode === 'group' ? ' active' : ''}`} onClick={() => setScopeMode('group')}>{desktopText('group')}</button>
-        <button type="button" role="radio" aria-checked={scopeMode === 'direct'} className={`perm-subject${scopeMode === 'direct' ? ' active' : ''}`} onClick={() => setScopeMode('direct')}>{desktopText('direct')}</button>
+      <div className="perm-whitelist-header-actions">
+        <button type="button" disabled={!accountId} title={accountId ? undefined : desktopText('wlAddNoAccount')} onClick={() => setAddOpen(true)}>{desktopText('wlAddButton')}</button>
+        <div className="perm-scope-mode" role="radiogroup" aria-label={desktopText('chatScope')}>
+          <button type="button" role="radio" aria-checked={scopeMode === 'group'} className={`perm-subject${scopeMode === 'group' ? ' active' : ''}`} onClick={() => setScopeMode('group')}>{desktopText('group')}</button>
+          <button type="button" role="radio" aria-checked={scopeMode === 'direct'} className={`perm-subject${scopeMode === 'direct' ? ' active' : ''}`} onClick={() => setScopeMode('direct')}>{desktopText('direct')}</button>
+        </div>
       </div>
     </div>
+    {addOpen && !!accountId && <AgentWhitelistAddDialog api={api} accountId={accountId} view={view} initialMode={scopeMode}
+      initialGroupKey={selectedGroup ? `${selectedGroup.chatType}:${selectedGroup.chatId}` : ''}
+      onClose={() => setAddOpen(false)} onAdded={(mid, added) => handleAdded(mid, added)} />}
     {messageSlot}
     <div className="perm-scope-selectors">
       {scopeMode === 'group' && <label className="perm-scope-field">{desktopText('group')}<select aria-label={desktopText('group')} value={selectedGroup ? `${selectedGroup.chatType}:${selectedGroup.chatId}` : ''} disabled={groupChats.length === 0}

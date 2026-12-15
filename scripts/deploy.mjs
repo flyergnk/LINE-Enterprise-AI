@@ -18,6 +18,8 @@ export const EXECUTABLE_NAME = 'LINE Agent Assistant.exe';
 export const UPTIME_MS = 60_000;
 export const AUDIT_WINDOW_MS = 180_000;
 export const ROLLBACK_QUIT_TIMEOUT_MS = 10 * 60_000;
+/** A process list that cannot be read for this long stops the wait for an app exit. */
+export const PROCESS_LIST_UNREADABLE_LIMIT_MS = 10 * 60_000;
 /** The known startup record that is reported but does not fail the deploy. */
 export const KNOWN_AUDIT_ERROR = Object.freeze({ action: 'runtime_error', operation: 'attachment', stage: 'store', detail: 'code:INVALID_ID' });
 
@@ -312,20 +314,31 @@ function sourceState() {
   return { commit: git(['rev-parse', 'HEAD']), branch: git(['rev-parse', '--abbrev-ref', 'HEAD']) };
 }
 
+// Stdout is UTF-8 without BOM: the console code page can be Big5, where a byte 0x5C inside a character breaks JSON.parse.
+const POWERSHELL_UTF8_PREFIX = '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; ';
+
 function powershell(script, env = {}) {
   return new Promise((resolve, reject) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(POWERSHELL_UTF8_PREFIX + script, 'utf16le').toString('base64')],
       { windowsHide: true, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } },
       (error, stdout) => (error ? reject(error) : resolve(stdout)));
   });
 }
 
+/** Reads the process list. A PowerShell or JSON failure is tried again: 3 attempts, 2 seconds apart; then the last error is thrown. */
 async function listProcesses() {
-  const out = await powershell('$p = @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine); ConvertTo-Json -InputObject $p -Compress -Depth 3');
-  const parsed = JSON.parse(out.trim() || '[]');
-  return (Array.isArray(parsed) ? parsed : [parsed]).map((item) => ({
-    pid: item.ProcessId, parentPid: item.ParentProcessId, name: item.Name, exePath: item.ExecutablePath ?? null, commandLine: item.CommandLine ?? '',
-  }));
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const out = await powershell('$p = @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine); ConvertTo-Json -InputObject $p -Compress -Depth 3');
+      const parsed = JSON.parse(out.trim() || '[]');
+      return (Array.isArray(parsed) ? parsed : [parsed]).map((item) => ({
+        pid: item.ProcessId, parentPid: item.ParentProcessId, name: item.Name, exePath: item.ExecutablePath ?? null, commandLine: item.CommandLine ?? '',
+      }));
+    } catch (error) {
+      if (attempt >= 3) throw error;
+      await delay(2_000);
+    }
+  }
 }
 
 async function readExeVersion(exePath) {
@@ -419,6 +432,14 @@ async function writeDeployLog(installDir, entry) {
   catch (error) { console.error(`WARNING: cannot write the deploy log: ${error.message}`); }
 }
 
+/** One-line deploy log detail of an error. The encoded PowerShell script is cut out so that the cause stays inside 300 characters. */
+function errorLogDetail(error) {
+  return String(error?.message ?? error)
+    .replace(/-EncodedCommand \S+/, '-EncodedCommand <script>')
+    .replace(/\s+/g, ' ')
+    .slice(0, 300);
+}
+
 function printGuard(name, result) {
   console.log(`${result.ok ? 'PASS' : 'FAIL'}  ${name}${result.ok ? '' : `: ${result.reason}`}`);
   return result.ok;
@@ -432,12 +453,31 @@ async function checkNoInstallBridges(installDir) {
     : fail(`MCP bridge process(es) run from the install folder (pid ${bridges.map((proc) => proc.pid).join(', ')}). MCP clients run a bridge from the install folder. Close those client sessions (or their MCP server), then run the deploy again.`);
 }
 
-/** Waits until no app process remains. Prints progress every minute. maxMs is optional. */
+/**
+ * Waits until no app process remains. Prints progress every minute. maxMs is optional.
+ * Returns true when no app process remains, false after maxMs. When the process list stays unreadable for
+ * PROCESS_LIST_UNREADABLE_LIMIT_MS, it throws the last read error.
+ */
 async function waitForNoAppProcesses(installDir, label, maxMs) {
   const startedAt = Date.now();
   let lastReport = startedAt;
+  let unreadableSince = null;
   for (;;) {
-    const running = findAppProcesses(await listProcesses(), { installDir, ownPid: process.pid });
+    let processes;
+    try {
+      processes = await listProcesses();
+      unreadableSince = null;
+    } catch (error) {
+      if (unreadableSince === null) {
+        unreadableSince = Date.now();
+        console.error(`${label}: the process list cannot be read; the wait tries again for up to 10 minutes (${errorLogDetail(error)})`);
+      }
+      if (maxMs !== undefined && Date.now() - startedAt > maxMs) return false;
+      if (Date.now() - unreadableSince >= PROCESS_LIST_UNREADABLE_LIMIT_MS) throw error;
+      await delay(3_000);
+      continue;
+    }
+    const running = findAppProcesses(processes, { installDir, ownPid: process.pid });
     if (running.length === 0) return true;
     if (maxMs !== undefined && Date.now() - startedAt > maxMs) return false;
     if (Date.now() - lastReport >= 60_000) {
@@ -543,34 +583,63 @@ async function main(argv) {
 
   // 4. Quit. Send the command only when an app process runs: with no process, the installed exe would start the old version.
   // The command goes to the installed exe; the single-instance lock routes it to the running app, installed or dev.
-  const runningApp = findAppProcesses(await listProcesses(), { installDir, ownPid: process.pid });
-  if (runningApp.length > 0) {
-    if (!existsSync(installExe)) {
-      console.error(`The app runs but "${installExe}" does not exist: the quit command cannot be sent. The old version keeps running.`);
-      await rm(`${installDir}-next`, { recursive: true, force: true }).catch(() => undefined);
-      await log('quit_unavailable');
-      return 1;
+  let runningApp = [];
+  let quitSent = false;
+  let exitSeen = false;
+  // An unexpected error before the swap must not leave the -next folder on the disk. After the quit command it must also start the app again.
+  try {
+    runningApp = findAppProcesses(await listProcesses(), { installDir, ownPid: process.pid });
+    if (runningApp.length > 0) {
+      if (!existsSync(installExe)) {
+        console.error(`The app runs but "${installExe}" does not exist: the quit command cannot be sent. The old version keeps running.`);
+        await rm(`${installDir}-next`, { recursive: true, force: true }).catch(() => undefined);
+        await log('quit_unavailable');
+        return 1;
+      }
+      // A client can start a bridge during the build: check again before the quit. The app keeps running.
+      if (!printGuard('no MCP bridge runs from the install folder (before the quit)', await checkNoInstallBridges(installDir))) {
+        await rm(`${installDir}-next`, { recursive: true, force: true }).catch(() => undefined);
+        await log('install_blocked_by_bridge');
+        return 1;
+      }
+      console.log('Sending: --quit --when-idle (the app waits until no Agent job is queued or running; this wait has no time limit)');
+      sendCommand(installExe, ['--quit', '--when-idle']);
+      quitSent = true;
+      await waitForNoAppProcesses(installDir, 'Waiting for the old app to exit');
+      exitSeen = true;
+      console.log('The old app has exited.');
+    } else {
+      console.log('No app process runs: no quit command is sent.');
     }
-    // A client can start a bridge during the build: check again before the quit. The app keeps running.
-    if (!printGuard('no MCP bridge runs from the install folder (before the quit)', await checkNoInstallBridges(installDir))) {
+
+    // 5. Swap: renames only. A failure undoes the completed renames and starts the old version again.
+    // A client can start a bridge during the wait: check again, and do not swap while one runs.
+    if (!printGuard('no MCP bridge runs from the install folder (before the swap)', await checkNoInstallBridges(installDir))) {
+      if (runningApp.length > 0) startApp(installExe);
       await rm(`${installDir}-next`, { recursive: true, force: true }).catch(() => undefined);
       await log('install_blocked_by_bridge');
       return 1;
     }
-    console.log('Sending: --quit --when-idle (the app waits until no Agent job is queued or running; this wait has no time limit)');
-    sendCommand(installExe, ['--quit', '--when-idle']);
-    await waitForNoAppProcesses(installDir, 'Waiting for the old app to exit');
-    console.log('The old app has exited.');
-  } else {
-    console.log('No app process runs: no quit command is sent.');
-  }
-
-  // 5. Swap: renames only. A failure undoes the completed renames and starts the old version again.
-  // A client can start a bridge during the wait: check again, and do not swap while one runs.
-  if (!printGuard('no MCP bridge runs from the install folder (before the swap)', await checkNoInstallBridges(installDir))) {
-    if (runningApp.length > 0) startApp(installExe);
+  } catch (error) {
+    if (!quitSent) {
+      // No quit command was sent: the old app was not asked to close, so it is not started here.
+      console.error(`Deploy error before the quit command: ${error?.stack ?? error?.message ?? error}`);
+      await rm(`${installDir}-next`, { recursive: true, force: true }).catch(() => undefined);
+      await log('deploy_error', errorLogDetail(error));
+      return 1;
+    }
+    console.error(`Deploy error after the quit command: ${error?.stack ?? error?.message ?? error}`);
     await rm(`${installDir}-next`, { recursive: true, force: true }).catch(() => undefined);
-    await log('install_blocked_by_bridge');
+    // The queued --when-idle quit has no time limit, so this wait has none. It ends when no app process remains,
+    // or when the process list stays unreadable. Then the app is started in both cases.
+    let exitConfirmed = exitSeen;
+    if (!exitSeen) {
+      try { exitConfirmed = await waitForNoAppProcesses(installDir, 'Waiting for the old app to exit after the error'); }
+      catch { exitConfirmed = false; }
+    }
+    startApp(installExe);
+    if (!exitConfirmed) console.error('The old app was not seen to exit. If it closes later, start it by hand from the install folder.');
+    await log('deploy_error', `${errorLogDetail(error)}${exitConfirmed ? '' : ';exit_unconfirmed'}`);
     return 1;
   }
   try { await swapInstall({ installDir }); } catch (error) {

@@ -23,6 +23,8 @@ import { environmentTextFor } from '../../desktop-environment-copy.js';
 import { AgentExtensionsSettings } from './AgentExtensionsSettings.js';
 import { AcpBotSettings } from './AcpBotSettings.js';
 import { acpBotTextFor } from '../../desktop-acp-bot-copy.js';
+import { officialLineTextFor } from '../../desktop-official-line-copy.js';
+import { OfficialLineControlSettings, useOfficialLineAvailable } from './OfficialLineControlSettings.js';
 import { AgentPersonaSettings } from './AgentPersonaSettings.js';
 import { AgentResidentSettings } from './AgentResidentSettings.js';
 import { JevSettings } from './JevSettings.js';
@@ -56,12 +58,16 @@ function splitDisplayPath(path: string): { start: string; middle: string; tail: 
   };
 }
 
-export function Settings({ api, headingRef, defaultProvider = 'claude', providers = EMPTY_PROVIDERS, agentAccountSources, agentAutoFailoverEnabled = true, addFriendBasisEnabled = false, accounts = EMPTY_ACCOUNTS, components = [], initialTab = 'system', live = null, conversations = EMPTY_CONVERSATIONS, jobs = EMPTY_JOBS, onOpenWorkConversation = () => undefined, onNotice }: { conversations?: readonly ProjectFolderChat[]; jobs?: AgentJobSummary[]; api: DesktopApi; headingRef: React.RefObject<HTMLHeadingElement | null>; defaultProvider?: AgentProvider; providers?: ProviderStatus[]; agentAccountSources?: AgentAccountSource[] | undefined; agentAutoFailoverEnabled?: boolean | undefined; addFriendBasisEnabled?: boolean | undefined; accounts?: LineAccountSummary[]; components?: ComponentHealth[]; initialTab?: SettingsTabId; live?: LineLoginView | null; onOpenWorkConversation?: (key: ConversationKey) => void; onNotice?: (message: string) => void }) {
+export function Settings({ api, headingRef, defaultProvider = 'claude', providers = EMPTY_PROVIDERS, agentAccountSources, agentAutoFailoverEnabled = true, addFriendBasisEnabled = false, accounts = EMPTY_ACCOUNTS, components = [], initialTab = 'system', initialTabRequest = 0, live = null, conversations = EMPTY_CONVERSATIONS, jobs = EMPTY_JOBS, onOpenWorkConversation = () => undefined, onNotice }: { conversations?: readonly ProjectFolderChat[]; jobs?: AgentJobSummary[]; api: DesktopApi; headingRef: React.RefObject<HTMLHeadingElement | null>; defaultProvider?: AgentProvider; providers?: ProviderStatus[]; agentAccountSources?: AgentAccountSource[] | undefined; agentAutoFailoverEnabled?: boolean | undefined; addFriendBasisEnabled?: boolean | undefined; accounts?: LineAccountSummary[]; components?: ComponentHealth[]; initialTab?: SettingsTabId; initialTabRequest?: number; live?: LineLoginView | null; onOpenWorkConversation?: (key: ConversationKey) => void; onNotice?: (message: string) => void }) {
   const [tab, setTabState] = useState<SettingsTabId>(initialTab);
   // Only the user's own tab choices are remembered; the app's default and redirects are stored by App.
   const setTab = (next: SettingsTabId) => { setTabState(next); storeSettingsTab(next); };
   // The app can redirect here after Settings has already mounted.
-  useEffect(() => { setTabState(initialTab); }, [initialTab]);
+  // `initialTabRequest` counts each open request, so the same tab value still switches the tab when Settings is already open.
+  useEffect(() => { setTabState(initialTab); }, [initialTab, initialTabRequest]);
+  const officialLineAvailable = useOfficialLineAvailable(api);
+  // A stored tab of a module that this build does not have opens the System tab.
+  useEffect(() => { if (officialLineAvailable === false && tab === 'officialLine') setTabState('system'); }, [officialLineAvailable, tab]);
   const environmentCheck = useEnvironmentCheck(api);
   const guideState = loginGuideState(accounts);
   const [headerDialog, setHeaderDialog] = useState<'environment' | 'guide' | null>(null);
@@ -508,6 +514,7 @@ export function Settings({ api, headingRef, defaultProvider = 'claude', provider
       <button role="tab" aria-selected={tab === 'conversation'} className={tab === 'conversation' ? 'active' : ''} onClick={() => setTab('conversation')}>{desktopText('conversations')}</button>
       <button role="tab" aria-selected={tab === 'agent'} className={tab === 'agent' ? 'active' : ''} onClick={() => setTab('agent')}>{desktopText('assistant')}</button>
       {typeof api.acpBotList === 'function' && <button role="tab" aria-selected={tab === 'acp'} className={tab === 'acp' ? 'active' : ''} onClick={() => setTab('acp')}>{acpBotTextFor(locale, 'tab')}</button>}
+      {officialLineAvailable === true && <button role="tab" aria-selected={tab === 'officialLine'} className={tab === 'officialLine' ? 'active' : ''} onClick={() => setTab('officialLine')}>{officialLineTextFor(locale, 'tab')}</button>}
       <button role="tab" aria-selected={tab === 'help'} className={tab === 'help' ? 'active' : ''} onClick={() => setTab('help')}>{desktopText('commands')}</button>
       <button role="tab" aria-selected={tab === 'work'} className={tab === 'work' ? 'active' : ''} onClick={() => setTab('work')}>{desktopText('records')}</button>
       <button role="tab" aria-selected={tab === 'about'} className={tab === 'about' ? 'active' : ''} onClick={() => setTab('about')}>{desktopText('about')}</button>
@@ -637,6 +644,7 @@ export function Settings({ api, headingRef, defaultProvider = 'claude', provider
       <AgentExtensionsSettings api={api} />
       <AgentPermissions api={api} accounts={accounts} />
     </div> : tab === 'acp' ? <div role="tabpanel" className="settings-card-stack"><AcpBotSettings api={api} /></div>
+      : tab === 'officialLine' ? <div role="tabpanel" className="settings-card-stack">{officialLineAvailable === true && <OfficialLineControlSettings api={api} />}</div>
       : tab === 'help' ? <section role="tabpanel" className="panel conversation-help">
       <div className="panel-top"><div><h2>{desktopText('conversationCommands')}</h2><p>{desktopText('viewAgentPromptsAndLineUserAuthorizationCommands')}</p></div></div>
       <div className="conversation-help-table-wrap"><table aria-label={desktopText('conversationCommandList')}>

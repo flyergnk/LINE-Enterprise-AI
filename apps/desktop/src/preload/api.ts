@@ -5,6 +5,12 @@ import {
   PendingAgentApprovalSchema,
   type DownloadBridgeIntervals,
   type JevSettingsStatus,
+  type ChatType,
+  type OfficialLineLevelChoiceDto,
+  type OfficialLineLevelDto,
+  type OfficialLineVoiceItem,
+  type OfficialLineVoiceSettingName,
+  type OfficialLineSendLogFilterDto,
   type AgentTaskDetail,
   type AgentTaskListFilter,
   type AgentTaskListResult,
@@ -177,6 +183,7 @@ export type DesktopApi = {
   stopAgentRoomJob(jobId: string): Promise<IpcResult>;
   retryAgentRoomJob(jobId: string): Promise<IpcResult>;
   openAttachment(attachmentId: string): Promise<boolean>;
+  revealAttachment(attachmentId: string): Promise<boolean>;
   openStoredAttachmentsFolder(route: ConversationKey): Promise<boolean>;
   /** The extra attachment folders of one chat, their progress, the classifier queue and the last decisions. The fixed location never changes. */
   listChatExtraFolders(key: WritableConversationKey): Promise<ChatExtraFolderStatus>;
@@ -254,6 +261,8 @@ export type DesktopApi = {
   getAgentPermissionDefaults(): Promise<AgentPermissionDefaultsView>;
   setAgentPermissionDefault(input: SetAgentPermissionDefaultInput): Promise<IpcResult>;
   revokeAgentWhitelistUser(accountId: string, targetMid: string): Promise<IpcResult>;
+  /** Writes an ACTIVE whitelist grant to the database. No LINE request. Returns the existing grant when one is ACTIVE. */
+  grantAgentWhitelistUser(accountId: string, targetMid: string, scope: { kind: 'ACCOUNT' } | { kind: 'CHAT'; chatType: 'group' | 'room'; chatId: string }): Promise<IpcResult>;
   /** Resolves to `{ type: 'setAgentPermission', version }` or an error result (code `PERMISSION_VERSION_CONFLICT` on a stale expectedVersion). */
   setAgentPermission(input: SetAgentPermissionInput): Promise<IpcResult>;
   /** Resolves to the new group admin row version. Rejects with an error named by the code (`PERMISSION_VERSION_CONFLICT`, `INVALID_CHAT`). */
@@ -324,6 +333,44 @@ export type DesktopApi = {
   listCommunityMembers?(accountId: string, chatId: string): Promise<IpcResult>;
   setCommunityMemberGrant?(input: { accountId: string; chatId: string; memberMid: string;
     role: 'MEMBER' | 'PRIMARY_ADMIN'; level: 'AGENT_USE'; status: 'ACTIVE' | 'REVOKED' }): Promise<IpcResult>;
+  /**
+   * Official LINE control settings page (renderer only; no MCP tool does these). Each resolves to the result of its own type or an error result whose
+   * `code` is the real code (`official_line_ui_*`, `official_line_approval_*`) and whose `message` is `code` or `code:cause`.
+   * `officialLineControlGetState` answers `available: false` in a build without the module. Live updates arrive as the events
+   * `officialLinePendingCreated`, `officialLinePendingDecided`, `officialLineSendLogged` and `openOfficialLineSettings` on onEvent.
+   */
+  officialLineControlGetState?(): Promise<IpcResult>;
+  officialLineControlCheckEnvironment?(): Promise<IpcResult>;
+  officialLineControlListChats?(): Promise<IpcResult>;
+  officialLineControlPreviewChatLevel?(input: { chatType: ChatType; chatId: string; level: OfficialLineLevelChoiceDto }): Promise<IpcResult>;
+  officialLineControlApplyChatLevel?(input: { chatType: ChatType; chatId: string; from: OfficialLineLevelDto; fromDefault: boolean; to: OfficialLineLevelDto; toDefault: boolean }): Promise<IpcResult>;
+  officialLineControlPreviewDefaultLevel?(level: OfficialLineLevelDto): Promise<IpcResult>;
+  officialLineControlApplyDefaultLevel?(input: { from: OfficialLineLevelDto; to: OfficialLineLevelDto }): Promise<IpcResult>;
+  officialLineControlSetSendStopped?(stopped: boolean): Promise<IpcResult>;
+  officialLineControlListPending?(): Promise<IpcResult>;
+  officialLineControlDecidePending?(pendingId: string, decision: 'approve' | 'reject'): Promise<IpcResult>;
+  officialLineControlListSends?(filter?: OfficialLineSendLogFilterDto): Promise<IpcResult>;
+  officialLineControlGetCallSettings?(): Promise<IpcResult>;
+  officialLineControlSetCallEnabled?(enabled: boolean): Promise<IpcResult>;
+  officialLineControlListCallAnswers?(): Promise<IpcResult>;
+  officialLineControlPreviewCallAnswer?(input: { chatType: ChatType; chatId: string; on: boolean | null }): Promise<IpcResult>;
+  officialLineControlApplyCallAnswer?(input: { chatType: ChatType; chatId: string; from: boolean | null; to: boolean | null }): Promise<IpcResult>;
+  officialLineControlPreviewDefaultCallAnswer?(on: boolean): Promise<IpcResult>;
+  officialLineControlApplyDefaultCallAnswer?(input: { from: boolean; to: boolean }): Promise<IpcResult>;
+  officialLineControlListCaptureDevices?(): Promise<IpcResult>;
+  officialLineControlApplyCaptureDevice?(input: { from: string | null; to: string }): Promise<IpcResult>;
+  officialLineControlTestCaptureDevice?(id: string): Promise<IpcResult>;
+  officialLineControlGetVoiceSettings?(): Promise<IpcResult>;
+  officialLineControlSetVoiceSetting?(input: { name: OfficialLineVoiceSettingName; value: string | number }): Promise<IpcResult>;
+  /** The key goes to the main process only. No result holds it. */
+  officialLineControlSaveVoiceKey?(key: string): Promise<IpcResult>;
+  officialLineControlClearVoiceKey?(): Promise<IpcResult>;
+  officialLineControlGetVoiceDownloads?(): Promise<IpcResult>;
+  officialLineControlStartVoiceDownload?(item: OfficialLineVoiceItem): Promise<IpcResult>;
+  officialLineControlCancelVoiceDownload?(item: OfficialLineVoiceItem): Promise<IpcResult>;
+  officialLineControlRemoveVoiceDownload?(item: OfficialLineVoiceItem): Promise<IpcResult>;
+  officialLineControlPlayVoiceTest?(): Promise<IpcResult>;
+  officialLineControlListenVoice?(): Promise<IpcResult>;
   setAgentMcpServerChats(serverId: string, chats: AgentMcpServerChat[]): Promise<IpcResult>;
   /** The 「登入」 button of an `oauth` MCP server. Resolves to `{ type: 'loginAgentMcpServer', login }` when the browser flow ends (up to 5 minutes), or an error result. */
   loginAgentMcpServer(serverId: string): Promise<IpcResult>;
@@ -580,6 +627,7 @@ export function createDesktopApi(transport: Transport): DesktopApi {
       return result.version;
     },
     revokeAgentWhitelistUser: (accountId, targetMid) => request({ type: 'revokeAgentWhitelistUser', accountId, targetMid }),
+    grantAgentWhitelistUser: (accountId, targetMid, scope) => request({ type: 'grantAgentWhitelistUser', accountId, targetMid, scope }),
     async getAgentExecutionPolicy() {
       const result = await request({ type: 'getAgentExecutionPolicy' });
       if (result.type !== 'getAgentExecutionPolicy') throw new Error(result.type === 'error' ? result.message : 'Unexpected execution policy response');
@@ -644,6 +692,39 @@ export function createDesktopApi(transport: Transport): DesktopApi {
     listAgentMcpServerChats: (serverId) => request({ type: 'listAgentMcpServerChats', serverId }),
     setAgentMcpServerChats: (serverId, chats) => request({ type: 'setAgentMcpServerChats', serverId, chats }),
     loginAgentMcpServer: (serverId) => request({ type: 'loginAgentMcpServer', serverId }),
+    officialLineControlGetState: () => request({ type: 'officialLineControlGetState' }),
+    officialLineControlCheckEnvironment: () => request({ type: 'officialLineControlCheckEnvironment' }),
+    officialLineControlListChats: () => request({ type: 'officialLineControlListChats' }),
+    officialLineControlPreviewChatLevel: (input) => request({ type: 'officialLineControlPreviewChatLevel', chatType: input.chatType, chatId: input.chatId, level: input.level }),
+    officialLineControlApplyChatLevel: (input) => request({ type: 'officialLineControlApplyChatLevel', chatType: input.chatType, chatId: input.chatId,
+      from: input.from, fromDefault: input.fromDefault, to: input.to, toDefault: input.toDefault }),
+    officialLineControlPreviewDefaultLevel: (level) => request({ type: 'officialLineControlPreviewDefaultLevel', level }),
+    officialLineControlApplyDefaultLevel: (input) => request({ type: 'officialLineControlApplyDefaultLevel', from: input.from, to: input.to }),
+    officialLineControlSetSendStopped: (stopped) => request({ type: 'officialLineControlSetSendStopped', stopped }),
+    officialLineControlListPending: () => request({ type: 'officialLineControlListPending' }),
+    officialLineControlDecidePending: (pendingId, decision) => request({ type: 'officialLineControlDecidePending', pendingId, decision }),
+    officialLineControlListSends: (filter) => request({ type: 'officialLineControlListSends', ...(filter ? { filter } : {}) }),
+    officialLineControlGetCallSettings: () => request({ type: 'officialLineControlGetCallSettings' }),
+    officialLineControlSetCallEnabled: (enabled) => request({ type: 'officialLineControlSetCallEnabled', enabled }),
+    officialLineControlListCallAnswers: () => request({ type: 'officialLineControlListCallAnswers' }),
+    officialLineControlPreviewCallAnswer: (input) => request({ type: 'officialLineControlPreviewCallAnswer', chatType: input.chatType, chatId: input.chatId, on: input.on }),
+    officialLineControlApplyCallAnswer: (input) => request({ type: 'officialLineControlApplyCallAnswer', chatType: input.chatType, chatId: input.chatId,
+      from: input.from, to: input.to }),
+    officialLineControlPreviewDefaultCallAnswer: (on) => request({ type: 'officialLineControlPreviewDefaultCallAnswer', on }),
+    officialLineControlApplyDefaultCallAnswer: (input) => request({ type: 'officialLineControlApplyDefaultCallAnswer', from: input.from, to: input.to }),
+    officialLineControlListCaptureDevices: () => request({ type: 'officialLineControlListCaptureDevices' }),
+    officialLineControlApplyCaptureDevice: (input) => request({ type: 'officialLineControlApplyCaptureDevice', from: input.from, to: input.to }),
+    officialLineControlTestCaptureDevice: (id) => request({ type: 'officialLineControlTestCaptureDevice', id }),
+    officialLineControlGetVoiceSettings: () => request({ type: 'officialLineControlGetVoiceSettings' }),
+    officialLineControlSetVoiceSetting: (input) => request({ type: 'officialLineControlSetVoiceSetting', name: input.name, value: input.value }),
+    officialLineControlSaveVoiceKey: (key) => request({ type: 'officialLineControlSaveVoiceKey', key }),
+    officialLineControlClearVoiceKey: () => request({ type: 'officialLineControlClearVoiceKey' }),
+    officialLineControlGetVoiceDownloads: () => request({ type: 'officialLineControlGetVoiceDownloads' }),
+    officialLineControlStartVoiceDownload: (item) => request({ type: 'officialLineControlStartVoiceDownload', item }),
+    officialLineControlCancelVoiceDownload: (item) => request({ type: 'officialLineControlCancelVoiceDownload', item }),
+    officialLineControlRemoveVoiceDownload: (item) => request({ type: 'officialLineControlRemoveVoiceDownload', item }),
+    officialLineControlPlayVoiceTest: () => request({ type: 'officialLineControlPlayVoiceTest' }),
+    officialLineControlListenVoice: () => request({ type: 'officialLineControlListenVoice' }),
     acpBotList: () => request({ type: 'acpBotList' }),
     acpBotSave: (bot) => request({ type: 'acpBotSave', bot }),
     acpBotDelete: (botId) => request({ type: 'acpBotDelete', botId }),
@@ -683,6 +764,7 @@ export function createDesktopApi(transport: Transport): DesktopApi {
     async chooseAttachmentRoot() { const result = await setup({ type: 'chooseAttachmentRoot' }); if (result.type !== 'chooseAttachmentRoot') throw new Error('Unexpected setup response'); return result.path; },
     async prepareAttachmentRootChange() { const result = await setup({ type: 'prepareAttachmentRootChange' }); if (result.type !== 'prepareAttachmentRootChange') throw new Error('Unexpected setup response'); return result.selection; },
     async moveAttachmentRoot(selectionId) { const result = await setup({ type: 'moveAttachmentRoot', selectionId }); if (result.type !== 'moveAttachmentRoot') throw new Error('Unexpected setup response'); return { saved: result.saved, restartRequired: result.restartRequired, path: result.path, sourceRetained: result.sourceRetained }; },
+    async revealAttachment(attachmentId) { if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(attachmentId)) throw new Error('Invalid attachment ID'); const result = await request({ type: 'revealAttachment', attachmentId }); return result.type === 'revealAttachment' && result.revealed; },
     async openAttachmentRoot() { const result = await setup({ type: 'openAttachmentRoot' }); if (result.type !== 'openAttachmentRoot') throw new Error('Unexpected setup response'); },
     async chooseAgentWorkspace() { const result = await setup({ type: 'chooseAgentWorkspace' }); if (result.type !== 'chooseAgentWorkspace') throw new Error('Unexpected setup response'); return result.path; },
     async saveDatabaseSetup(connection, database, attachmentRoot, agentWorkspace) { const result = await setup({ type: 'saveDatabaseSetup', connection, database, attachmentRoot, agentWorkspace }); if (result.type !== 'saveDatabaseSetup') throw new Error('Unexpected setup response'); return { saved: result.saved, restartRequired: result.restartRequired }; },

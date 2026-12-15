@@ -15,3 +15,5 @@ export * from './codex.js';
 export * from './permission-prompt.js';
 export * from './acp-bot.js';
 export * from './mcp-extension.js';
+export * from './official-line-control.js';
+export * from './official-line-call.js';
