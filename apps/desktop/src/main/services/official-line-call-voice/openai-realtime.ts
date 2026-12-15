@@ -32,6 +32,8 @@ export interface OpenAiRealtimeOptions {
   instructions: VoiceInstructions;
   sink: AudioSink;
   events: VoiceSessionEvents;
+  /** A greeting that the model says once, right after the session settings apply. Absent or empty: no greeting. */
+  greeting?: string;
   createSocket?: (url: string, headers: Record<string, string>) => WebSocketLike;
   /** Default 55 minutes. The service limit is 60 minutes. */
   maxSessionMs?: number;
@@ -45,6 +47,10 @@ const SAMPLE_RATE = 24000;
 const SEND_CHUNK_BYTES = (SAMPLE_RATE / 10) * 2;
 const BYTES_PER_MS = (SAMPLE_RATE * 2) / 1000;
 const GOODBYE_WAIT_MS = 15000;
+/** The turn detection comes back after this time even when the greeting did not finish. */
+const GREETING_GUARD_MS = 20000;
+// https://developers.openai.com/api/docs/guides/realtime-vad.md
+const VAD_CONFIG = { type: 'semantic_vad', create_response: true, interrupt_response: true } as const;
 /** Wait for the sink to be idle: the queued ms of the sink plus this margin. */
 const IDLE_WAIT_MARGIN_MS = 2000;
 const MAX_PERSONA_CHARS = 500;
@@ -129,6 +135,12 @@ export class OpenAiRealtimeSession {
   private sinkIdle = true;
   private responseActive = false;
 
+  private startedAt = Date.now();
+  private responseCount = 0;
+  private utteranceCount = 0;
+  private responseCreatedAt: number | null = null;
+  private speechStoppedAt: number | null = null;
+
   private limitTimer: unknown = null;
   private goodbyeTimer: unknown = null;
   private idleTimer: unknown = null;
@@ -146,12 +158,49 @@ export class OpenAiRealtimeSession {
       // Do not reset the item state here.
       this.sinkIdle = true;
       if (this.idleTimer !== null) this.fireIdleHangUp();
+      // The greeting response is done and its audio is played: the turn detection comes back.
+      if (this.greetingResume) this.enableVad();
     });
+  }
+
+  /**
+   * Greeting that no caller speech can cut: the API cannot exempt one response from `interrupt_response`, so while a greeting is wanted the
+   * session starts with the turn detection off. The turn detection comes back after the greeting response is done and its audio is played
+   * (or after a fixed time, or after a server error). Caller audio is still sent to the server during the greeting.
+   */
+  private vadOn = true;
+  private greetingResume = false;
+  private greetingFinished = false;
+  private greetingResponseActive = false;
+  private greetingGuardTimer: unknown = null;
+  private greetingResumeTimer: unknown = null;
+
+  private enableVad(): void {
+    this.greetingResume = false;
+    for (const h of [this.greetingGuardTimer, this.greetingResumeTimer]) if (h !== null) this.timers.clearTimeout(h);
+    this.greetingGuardTimer = this.greetingResumeTimer = null;
+    if (this.vadOn || this.ended) return;
+    this.vadOn = true;
+    this.send({ type: 'session.update', session: { type: 'realtime', audio: { input: { turn_detection: VAD_CONFIG } } } });
+  }
+
+  private finishGreeting(): void {
+    this.greetingFinished = true;
+    if (this.sinkIdle) { this.enableVad(); return; }
+    this.greetingResume = true;
+    if (this.greetingResumeTimer === null) {
+      this.greetingResumeTimer = this.timers.setTimeout(() => this.enableVad(), Math.ceil(Math.max(0, this.o.sink.queuedMs())) + IDLE_WAIT_MARGIN_MS);
+    }
+  }
+
+  private trace(code: string, info?: string, kind?: 'utterance' | 'reply' | 'tts' | 'error' | 'other'): void {
+    try { this.o.events.onTrace?.(code, info, kind); } catch { /* the record is an observer */ }
   }
 
   /** Open the socket. Events of the socket go to this object. */
   start(): void {
     if (this.socket || this.ended) return;
+    this.startedAt = Date.now();
     // https://developers.openai.com/api/docs/guides/voice-websockets.md
     const url = `${REALTIME_URL}?model=${encodeURIComponent(this.o.model)}`;
     const headers = { Authorization: `Bearer ${this.o.apiKey}` };
@@ -194,9 +243,10 @@ export class OpenAiRealtimeSession {
   stop(code = 'voice_stopped'): void {
     if (this.ended) return;
     this.ended = true;
-    for (const h of [this.limitTimer, this.goodbyeTimer, this.idleTimer]) {
+    for (const h of [this.limitTimer, this.goodbyeTimer, this.idleTimer, this.greetingGuardTimer, this.greetingResumeTimer]) {
       if (h !== null) this.timers.clearTimeout(h);
     }
+    this.greetingGuardTimer = this.greetingResumeTimer = null;
     this.limitTimer = this.goodbyeTimer = this.idleTimer = null;
     this.pending = [];
     this.pendingBytes = 0;
@@ -216,6 +266,11 @@ export class OpenAiRealtimeSession {
 
   private handleOpen(): void {
     this.opened = true;
+    if ((this.o.greeting ?? '').trim()) {
+      this.vadOn = false;
+      this.greetingGuardTimer = this.timers.setTimeout(() => this.enableVad(), GREETING_GUARD_MS);
+    }
+    this.trace('voice_openai_open', `ms:${Date.now() - this.startedAt}`, 'other');
     // https://developers.openai.com/api/docs/guides/realtime-conversations.md (session.update, session.type)
     this.send({
       type: 'session.update',
@@ -228,8 +283,8 @@ export class OpenAiRealtimeSession {
             format: { type: 'audio/pcm', rate: SAMPLE_RATE },
             // https://developers.openai.com/api/reference/resources/realtime/index.md (null = off)
             noise_reduction: null,
-            // https://developers.openai.com/api/docs/guides/realtime-vad.md
-            turn_detection: { type: 'semantic_vad', create_response: true, interrupt_response: true },
+            // With a greeting the turn detection starts off (see `enableVad`).
+            turn_detection: this.vadOn ? VAD_CONFIG : null,
           },
           output: {
             format: { type: 'audio/pcm', rate: SAMPLE_RATE },
@@ -253,8 +308,23 @@ export class OpenAiRealtimeSession {
     let ev: ServerEvent;
     try { ev = JSON.parse(text) as ServerEvent; } catch { return; }
     switch (ev.type) {
+      case 'session.created':
+        this.trace('voice_openai_session_created', `ms:${Date.now() - this.startedAt}`, 'other');
+        break;
+      case 'session.updated':
+        this.sendGreeting();
+        break;
       case 'response.created':
         this.responseActive = true;
+        this.responseCreatedAt = Date.now();
+        // The first response after the greeting request is the greeting. It is not counted as an Agent reply.
+        if (this.greetingSent && !this.greetingFinished && !this.greetingResponseActive && this.greetingPending) this.greetingResponseActive = true;
+        else this.responseCount += 1;
+        break;
+      case 'input_audio_buffer.speech_stopped':
+        this.utteranceCount += 1;
+        this.speechStoppedAt = Date.now();
+        this.trace('voice_utterance', `n:${this.utteranceCount}`, 'utterance');
         break;
       case 'response.output_audio.delta':
         this.onAudioDelta(ev);
@@ -274,6 +344,21 @@ export class OpenAiRealtimeSession {
     }
   }
 
+  private greetingSent = false;
+  private greetingPending = false;
+
+  /** Asks for one response that says the greeting text and nothing else. It runs once, at the first `session.updated`. */
+  private sendGreeting(): void {
+    const greeting = (this.o.greeting ?? '').trim();
+    if (this.greetingSent || !greeting) return;
+    this.greetingSent = true;
+    this.greetingPending = true;
+    this.send({
+      type: 'response.create',
+      response: { instructions: `Say the fixed text between 「 and 」 to the caller, word for word, and nothing else. Do not add, change or answer anything. Fixed text: 「${greeting}」` },
+    });
+  }
+
   private onAudioDelta(ev: ServerEvent): void {
     if (typeof ev.delta !== 'string' || !ev.item_id) return;
     if (ev.item_id === this.ignoredItemId) return; // The item was cut by a barge-in.
@@ -281,6 +366,15 @@ export class OpenAiRealtimeSession {
       this.currentItemId = ev.item_id;
       this.itemBytes = 0;
       this.o.sink.beginItem(ev.item_id);
+      // The first audio of a response: the latency counts from the end of the caller speech (or from the response start when the Agent speaks first).
+      if (this.greetingPending) {
+        this.greetingPending = false;
+        this.trace('voice_greeting_play', `ms:${Date.now() - this.startedAt}`, 'tts');
+      } else {
+        const since = this.speechStoppedAt ?? this.responseCreatedAt ?? this.startedAt;
+        this.trace('voice_tts_play', `n:${Math.max(1, this.responseCount)}:ms:${Date.now() - since}`, 'tts');
+      }
+      this.speechStoppedAt = null;
     }
     this.currentContentIndex = typeof ev.content_index === 'number' ? ev.content_index : 0;
     const pcm = Buffer.from(ev.delta, 'base64');
@@ -311,6 +405,12 @@ export class OpenAiRealtimeSession {
   }
 
   private onResponseDone(ev: ServerEvent): void {
+    if (this.greetingResponseActive) {
+      this.greetingResponseActive = false;
+      this.finishGreeting();
+      return;
+    }
+    if (this.responseCreatedAt !== null) this.trace('voice_agent_reply', `n:${Math.max(1, this.responseCount)}:ms:${Date.now() - this.responseCreatedAt}`, 'reply');
     // https://developers.openai.com/api/docs/guides/realtime-conversations.md (function calls)
     const calls = (ev.response?.output ?? []).filter((i) => i.type === 'function_call' && i.name === 'hang_up');
     for (const call of calls) {
@@ -336,7 +436,10 @@ export class OpenAiRealtimeSession {
     const code = slugPart(ev.error?.code ?? ev.error?.type);
     // A server error event does not stop the session. Only a socket close or a connect failure does.
     // The message text never goes into a code.
+    // A server error while the greeting runs must not leave the turn detection off.
+    if (this.greetingSent && !this.greetingFinished) { this.greetingResponseActive = false; this.finishGreeting(); }
     this.o.events.onError(`voice_openai_error:${code}`);
+    this.trace(`voice_openai_error:${code}`.slice(0, 67), undefined, 'error');
   }
 
   private onSessionLimit(): void {

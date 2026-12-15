@@ -25,7 +25,33 @@ export type TransportIdentity = Readonly<{ ownMid: string; displayName: string |
 export type SyncItem = unknown | Readonly<{
   operation: unknown; source?: 'live' | 'history'; decryptionError?: DecryptionFailure;
 }>;
+/**
+ * A call operation that the transport parsed (linejs `parseIncomingCall`). Only the ids go here. The route, the credentials and
+ * `commParam` stay inside the transport.
+ */
+export type CallNotice = Readonly<{ kind: 'incoming'; callId: string; callerMid: string; createdAt: number }>
+  | Readonly<{ kind: 'cancelled'; callId: string }>
+  /** A call operation that the transport did not turn into a call, or a cancel that matched no call. `code` and `info` are fixed machine codes. */
+  | Readonly<{ kind: 'rejected'; code: string; info?: string }>;
+/** One answered call. Packets are 20 ms Opus frames (48 kHz mono). The worker passes them on and does not decode them. */
+export interface CallLink {
+  send(opusPacket: Uint8Array): Promise<void>;
+  receive(): AsyncIterable<Uint8Array>;
+  /** Resolves one time when the call ended (local close or remote release). */
+  readonly ended: Promise<Readonly<{ by: 'local' | 'remote' }>>;
+  close(): Promise<void>;
+}
+/** The private port of one call (an Electron `MessagePortMain`, or a test double). It carries Opus packets only. */
+export interface CallAudioPort {
+  postMessage(packet: Uint8Array): void;
+  on(event: 'message', listener: (event: { data: unknown }) => void): unknown;
+  on(event: 'close', listener: () => void): unknown;
+  start?(): void;
+  close(): void;
+}
 export type SyncResult = Readonly<{ cursorAfter: TalkCursorV1Dto; operations: readonly SyncItem[];
+  /** Call operations (NOTIFIED_RECEIVED_CALL, CANCEL_CALL) that the transport parsed in this sync response. */
+  callNotices?: readonly CallNotice[];
   /** Number of raw Talk.sync operations before adapters append bounded recent-history catch-up items. */
   rawOperationCount?: number; hasMoreStartupItems?: boolean;
   readReceipts?: readonly Readonly<{ chatId: string; readerMid: string; messageId: string; readAt: string }>[];
@@ -155,6 +181,13 @@ export interface LineTransport {
    * (true, false, or null when LINE sent no boolean). Only the linejs Client engine has it.
    */
   readPhoneRegistration?(): Promise<boolean | null>;
+  /**
+   * Optional: answers the incoming call `callId` with `client.call.answerIncoming(event, { deviceId, signal, timeoutMs })`.
+   * Only the linejs Client engine has it. It throws when the call is unknown, expired or not supported.
+   */
+  answerCall?(callId: string, options: Readonly<{ deviceId: string; signal: AbortSignal; timeoutMs: number }>): Promise<CallLink>;
+  /** Optional: forgets the stored data of an incoming call that was not answered. */
+  dropCall?(callId: string): void;
   revoke?(): void;
 }
 
@@ -249,6 +282,38 @@ export type LineWorkerOptions = Readonly<{
   minFreeBytes?: number;
 }>;
 
+/** An incoming call must be this recent (ms) when the worker reports it and when Main answers it. */
+export const CALL_MAX_AGE_MS = 60_000;
+/** Limit of `answerIncoming` in ms. */
+export const CALL_ANSWER_TIMEOUT_MS = 10_000;
+const MAX_ANNOUNCED_CALLS = 16;
+const MAX_CALL_PORTS = 4;
+/** A bounded machine slug of a failed call send: the `code` of the error, else its message. Letters, digits and `_` only. */
+function callSendErrorSlug(error: unknown): string {
+  const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  const text = typeof code === 'string' && code !== '' ? code : error instanceof Error ? error.message : 'send_failed';
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24) || 'send_failed';
+}
+
+/** An Opus packet of 20 ms is far below this limit. A larger packet is dropped. */
+const MAX_OPUS_PACKET_BYTES = 1_500;
+/** The packets that wait for `send` in one call. A slower link drops the new packet. */
+const MAX_CALL_SEND_QUEUE = 50;
+/** The longest wait (ms) for `link.close()` (the release of the call) when a stop, logout or revoke ends the call. */
+const CALL_CLOSE_WAIT_MS = 1_000;
+
+type ActiveCall = { callId: string; abort: AbortController; link: CallLink | undefined; port: CallAudioPort | undefined; closing: boolean;
+  /** Ends when `link.close()` ends (or fails). Set when the call starts to close. */
+  closed?: Promise<void> };
+
+/** `call_answer_failed:<cause>`: the cause is the real linejs error code or message, only as lowercase letters, digits and `_`. */
+function callAnswerFailureCode(error: unknown): string {
+  const code = typeof error === 'object' && error !== null && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : '';
+  const raw = /^[A-Za-z0-9_]{1,64}$/.test(code) ? code : error instanceof Error ? error.message : '';
+  const cause = raw.toLowerCase().replace(/[0-9]{6,}/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48).replace(/_+$/, '');
+  return cause ? `call_answer_failed:${cause}` : 'call_answer_failed';
+}
+
 type InitCommand = Extract<LineWorkerCommand, { type: 'init' }>;
 type SecretState = Extract<LineWorkerCommand, { type: 'setSecretState' }>['secrets'];
 
@@ -320,6 +385,12 @@ export class LineWorkerLoop {
   readonly #squareCounts = { events: 0, ignored: 0, thread: 0, duplicate: 0, invalid: 0 };
   #sending = false;
   #currentSend: Promise<void> | undefined;
+  // Agent account call (docs/architecture/agent-line-call.md). One call at a time. The route and the credentials stay in the transport.
+  #call: ActiveCall | undefined;
+  /** Calls that were sent to Main as `callIncoming` and are not answered yet: call id to `createdAt` (ms). */
+  readonly #announcedCalls = new Map<string, number>();
+  /** The private port of an answer command, from the receipt of the command until `#answerCall` takes it. */
+  readonly #callPorts = new Map<string, CallAudioPort>();
   readonly #addLedger = new Map<string, { targetMid: string; sourceChatMid?: string; result: Promise<FriendAddResult> }>();
   readonly #ownTicketInFlight = new Set<string>();
   readonly #basisAddLedger = new Map<string, { targetMid: string; request: string; result: Promise<FriendAddResult> }>();
@@ -373,6 +444,7 @@ export class LineWorkerLoop {
       if (this.#authInvalidated || !this.#binding) return;
       this.#authInvalidated = true;
       this.#stopSquare();
+      void this.#closeCall();
       this.#receiveGeneration += 1;
       this.#catalogRefreshGeneration += 1;
       this.#transport.revoke?.();
@@ -433,11 +505,14 @@ export class LineWorkerLoop {
       command.controlEpoch === bound.controlEpoch) {
       this.#revoked = true;
       this.#stopSquare();
+      const callClosed = this.#closeCall();
       if (command.type === 'stop') this.#stopped = true;
       for (const controller of this.#activeChatResourceReads.values()) controller.abort(new Error('Worker authority changed'));
       this.#transport.revoke?.();
       this.#catalogRefreshGeneration += 1;
       if (command.type === 'stop') this.#receiveGeneration += 1;
+      // The stop (or revoke) ends after the release of the call ended, or after 1 s.
+      await callClosed;
     }
     if (this.#eventFailure && ['setSecretState', 'loginQr', 'loginToken', 'poll', 'history', 'chatResourceRead', 'sendText', 'manualSendText', 'sendMedia', 'downloadAttachment', 'checkFriendRelation', 'readContactRelation', 'addFriendByMid', 'addFriendByBasis', 'generateOwnTicket', 'unsendMessage'].includes(command.type)) {
       if (command.type === 'loginQr' || command.type === 'loginToken') tagLoginStage(this.#eventFailure, 'event_failure');
@@ -602,6 +677,7 @@ export class LineWorkerLoop {
       }
       case 'logout': {
         this.#stopSquare();
+        await this.#closeCall();
         const identity = this.#identity();
         let ok = false;
         let error: 'LINE_LOGOUT_FAILED' | 'LINE_AUTH_INVALIDATED' | null = null;
@@ -727,6 +803,12 @@ export class LineWorkerLoop {
         }
         await this.#generateOwnTicket(command);
         return;
+      case 'answerCall':
+        await this.#answerCall(command);
+        return;
+      case 'hangUpCall':
+        await this.#hangUpCall(command);
+        return;
       case 'revokeControl':
         if (this.#currentSend) await this.#currentSend;
         await this.#emit({ type: 'modeAck', ...this.#identity(), mode: 'MONITOR_ONLY', drained: true });
@@ -741,6 +823,211 @@ export class LineWorkerLoop {
           message: 'worker command is not implemented', retryable: false,
           diagnostic: { operation: 'unknown', stage: 'dispatch', category: 'unsupported', recovery: 'check_configuration', outcome: 'not_started' } });
     }
+  }
+
+  // ---- Agent account call (docs/architecture/agent-line-call.md) ----
+
+  /** The entrypoint gives the private port of an `answerCall` command here before the command runs. */
+  attachCallPort(callId: string, port: CallAudioPort): void {
+    this.#callPorts.get(callId)?.close();
+    this.#callPorts.set(callId, port);
+    while (this.#callPorts.size > MAX_CALL_PORTS) {
+      const oldest = this.#callPorts.keys().next().value!;
+      this.#callPorts.get(oldest)?.close();
+      this.#callPorts.delete(oldest);
+    }
+  }
+
+  /** The call gates, applied to each parsed call operation. A call that fails a gate is dropped and never reaches Main. */
+  async #noticeCalls(notices: readonly CallNotice[]): Promise<void> {
+    for (const notice of notices) {
+      if (notice.kind === 'rejected') {
+        await this.#traceCall('dropped', notice.code, notice.info);
+        continue;
+      }
+      if (notice.kind === 'cancelled') {
+        const known = this.#announcedCalls.delete(notice.callId);
+        this.#transport.dropCall?.(notice.callId);
+        await this.#traceCall('observed', 'call_cancelled', known ? 'announced' : 'not_announced', notice.callId);
+        if (known) await this.#emit({ type: 'callCancelled', ...this.#identity(), callId: notice.callId }).catch(() => undefined);
+        continue;
+      }
+      await this.#traceCall('observed', 'call_observed', undefined, notice.callId);
+      const ageMs = Date.now() - notice.createdAt;
+      const recent = ageMs <= CALL_MAX_AGE_MS;
+      // The first failing gate names the drop. The order is the order of the checks.
+      const failedGate = !this.#ownMid ? 'own_mid_missing' : this.#startupSync ? 'startup_sync' : !recent ? 'too_old'
+        : this.#binding?.mode !== 'ACTIVE_CONTROL' ? 'not_active_control' : this.#revoked ? 'revoked' : this.#stopped ? 'stopped'
+          : this.#authInvalidated ? 'auth_invalidated' : this.#connectionSuspended ? 'connection_suspended' : null;
+      if (failedGate !== null) {
+        this.#transport.dropCall?.(notice.callId);
+        await this.#traceCall('dropped', failedGate, failedGate === 'too_old' ? `age_s:${Math.max(0, Math.round(ageMs / 1000))}` : undefined, notice.callId);
+        continue;
+      }
+      this.#announcedCalls.set(notice.callId, notice.createdAt);
+      while (this.#announcedCalls.size > MAX_ANNOUNCED_CALLS) {
+        const oldest = this.#announcedCalls.keys().next().value!;
+        this.#announcedCalls.delete(oldest);
+        this.#transport.dropCall?.(oldest);
+      }
+      await this.#emit({ type: 'callIncoming', ...this.#identity(), callId: notice.callId, callerMid: notice.callerMid,
+        createdAt: notice.createdAt }).catch(() => undefined);
+    }
+  }
+
+  /** One bounded call record for the audit of Main. It never throws: a missing binding or a refused emit loses only the record. */
+  async #traceCall(stage: 'observed' | 'dropped', code: string, info?: string, callId?: string): Promise<void> {
+    try {
+      await this.#emit({ type: 'callTrace', ...this.#identity(), stage, code, ...(info === undefined ? {} : { info }),
+        ...(callId === undefined ? {} : { callId }) });
+    } catch { /* the record is lost; the call path goes on */ }
+  }
+
+  async #answerCall(command: Extract<LineWorkerCommand, { type: 'answerCall' }>): Promise<void> {
+    const identity = this.#identity();
+    const port = this.#callPorts.get(command.callId);
+    this.#callPorts.delete(command.callId);
+    const failed = async (cause: string | null, error?: unknown): Promise<void> => {
+      try { port?.close(); } catch { /* the port is already closed */ }
+      await this.#emit({ type: 'callAnswerResult', ...identity, callId: command.callId, ok: false,
+        code: cause === null ? callAnswerFailureCode(error) : `call_answer_failed:${cause}` });
+    };
+    const binding = this.#binding!;
+    const gatesOpen = () => binding.mode === 'ACTIVE_CONTROL' && !!this.#ownMid && !this.#revoked && !this.#stopped && !this.#authInvalidated
+      && !this.#credentialSwapPending && !this.#transportQuarantined && !this.#connectionSuspended;
+    if (!this.#transport.answerCall) { await failed('unsupported'); return; }
+    if (!gatesOpen()) { await failed('denied'); return; }
+    if (!port) { await failed('no_port'); return; }
+    if (this.#call) { await failed('busy'); return; }
+    const createdAt = this.#announcedCalls.get(command.callId);
+    if (createdAt === undefined) { await failed('not_found'); return; }
+    if (Date.now() - createdAt > CALL_MAX_AGE_MS) { await failed('expired'); return; }
+    const call: ActiveCall = { callId: command.callId, abort: new AbortController(), link: undefined, port: undefined, closing: false };
+    this.#call = call;
+    try {
+      if (!await this.#validateLease(identity) || !gatesOpen()) { this.#call = undefined; await failed('denied'); return; }
+      const link = await this.#withTransportCall(() => this.#transport.answerCall!(command.callId,
+        { deviceId: command.deviceId, signal: call.abort.signal, timeoutMs: CALL_ANSWER_TIMEOUT_MS }));
+      this.#announcedCalls.delete(command.callId);
+      call.link = link;
+      call.port = port;
+      // A stop, a revoke or a hang up came while the answer ran: the new call ends at once.
+      if (call.closing) { await link.close().catch(() => undefined); throw Object.assign(new Error('call closed'), { code: 'CALL_CLOSED' }); }
+      this.#startCallAudio(call, link, port);
+      await this.#emit({ type: 'callAnswerResult', ...identity, callId: command.callId, ok: true, code: null });
+    } catch (error) {
+      if (this.#call === call) this.#call = undefined;
+      this.#announcedCalls.delete(command.callId);
+      await failed(null, error);
+    }
+  }
+
+  /** Passes Opus packets between the link and the private port. The worker does not decode them. */
+  #startCallAudio(call: ActiveCall, link: CallLink, port: CallAudioPort): void {
+    let sendTail: Promise<void> = Promise.resolve();
+    let queued = 0;
+    // Media counters (counts only). They give the `media_worker` and `media_send_err` stage records.
+    const media = { dl: 0, ul: 0, tx: 0, err: 0, drop: 0, errCodes: new Set<string>() };
+    // The shape of the first packets: byte size and the first 3 bytes (the packet header: prefix, Opus TOC byte, frame count; not sound). 2 from the call, 1 from Main.
+    const shape = { dl: 0, ul: 0 };
+    const tracePacketShape = (direction: 'dl' | 'ul', packet: Uint8Array): void => {
+      if (shape[direction] >= (direction === 'dl' ? 2 : 1)) return;
+      shape[direction] += 1;
+      const head = Array.from(packet.subarray(0, 3), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      void this.#traceCall('observed', 'media_pkt', `${direction}:${shape[direction]}:len:${packet.byteLength}:b:${head}`, call.callId);
+    };
+    const mediaInfo = (): string => `dl:${Math.min(99_999, media.dl)}:ul:${Math.min(99_999, media.ul)}:tx:${Math.min(99_999, media.tx)}`
+      + `:e:${Math.min(999, media.err)}:d:${Math.min(999, media.drop)}`;
+    const traceMedia = (): void => { void this.#traceCall('observed', 'media_worker', mediaInfo(), call.callId); };
+    port.on('message', (event) => {
+      const data = event.data;
+      const packet = data instanceof Uint8Array ? data : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : data instanceof ArrayBuffer ? new Uint8Array(data) : undefined;
+      if (!packet || call.closing || packet.byteLength === 0 || packet.byteLength > MAX_OPUS_PACKET_BYTES || queued >= MAX_CALL_SEND_QUEUE) {
+        if (!call.closing) media.drop += 1;
+        return;
+      }
+      const copy = new Uint8Array(packet);
+      media.ul += 1;
+      tracePacketShape('ul', packet);
+      queued += 1;
+      sendTail = sendTail.then(() => link.send(copy)).then(() => { media.tx += 1; }, (error: unknown) => {
+        // The call goes on after a failed send. The real code of the first failures is in one record each (at most 3 different codes).
+        media.err += 1;
+        const slug = callSendErrorSlug(error);
+        if (media.errCodes.size < 3 && !media.errCodes.has(slug)) {
+          media.errCodes.add(slug);
+          void this.#traceCall('observed', 'media_send_err', `c:${slug}:n:${Math.min(999, media.err)}`, call.callId);
+        }
+      }).finally(() => { queued -= 1; });
+    });
+    port.on('close', () => { this.#endActiveCall(call); });
+    port.start?.();
+    // One record every 5 s for the first 4 ticks, and one at the end of the call.
+    let mediaTicks = 0;
+    const mediaTimer = setInterval(() => {
+      if (call.closing) return;
+      mediaTicks += 1;
+      traceMedia();
+      if (mediaTicks >= 4) clearInterval(mediaTimer);
+    }, 5_000);
+    mediaTimer.unref();
+    void (async () => {
+      try {
+        for await (const packet of link.receive()) {
+          if (call.closing) break;
+          media.dl += 1;
+          tracePacketShape('dl', packet);
+          port.postMessage(new Uint8Array(packet));
+        }
+      } catch { /* The end of the call is reported by `ended`. */ }
+    })();
+    void link.ended.then((reason) => reason.by, () => 'remote' as const).then(async (by) => {
+      clearInterval(mediaTimer);
+      call.closing = true;
+      if (this.#call === call) this.#call = undefined;
+      try { port.close(); } catch { /* the port is already closed */ }
+      // The last media record does not delay the end of the call.
+      void this.#traceCall('observed', 'media_worker', mediaInfo(), call.callId);
+      await this.#emit({ type: 'callEnded', ...this.#identity(), callId: call.callId, by }).catch(() => undefined);
+    });
+  }
+
+  async #hangUpCall(command: Extract<LineWorkerCommand, { type: 'hangUpCall' }>): Promise<void> {
+    const call = this.#call;
+    if (!call || call.callId !== command.callId) return;
+    this.#endActiveCall(call);
+    await call.link?.ended.catch(() => undefined);
+  }
+
+  /** Ends one call: an answer that still runs is aborted, a link is closed. `callEnded` follows from `link.ended`. */
+  #endActiveCall(call: ActiveCall): void {
+    if (call.closing) return;
+    call.closing = true;
+    call.abort.abort(Object.assign(new Error('call closed'), { code: 'CALL_CLOSED' }));
+    call.closed = (async () => { try { await call.link?.close(); } catch { /* the call is already released */ } })();
+  }
+
+  /**
+   * Stop, revoke, logout and lost credentials end the call and forget the announced calls and the ports.
+   * The result ends when the release of the call ended, or after at most `CALL_CLOSE_WAIT_MS`.
+   */
+  #closeCall(): Promise<void> {
+    const call = this.#call;
+    if (call) this.#endActiveCall(call);
+    this.#forgetCalls();
+    if (!call?.closed) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, CALL_CLOSE_WAIT_MS);
+      void call.closed!.then(() => { clearTimeout(timer); resolve(); });
+    });
+  }
+
+  #forgetCalls(): void {
+    for (const port of this.#callPorts.values()) { try { port.close(); } catch { /* the port is already closed */ } }
+    this.#callPorts.clear();
+    for (const callId of this.#announcedCalls.keys()) this.#transport.dropCall?.(callId);
+    this.#announcedCalls.clear();
   }
 
   async #withTransportCall<T>(operation: () => Promise<T>): Promise<T> {
@@ -1321,6 +1608,7 @@ export class LineWorkerLoop {
       if (readReceipts.length > 500) throw new Error('sync response exceeds bounded read receipt limit');
       const unsends = result.unsends ?? [];
       if (unsends.length > 500) throw new Error('sync response exceeds bounded unsend limit');
+      if (result.callNotices && result.callNotices.length > 0) await this.#noticeCalls(result.callNotices);
       if (result.operations.length === 0 && readReceipts.length === 0 && unsends.length === 0 && JSON.stringify(before) === JSON.stringify(result.cursorAfter)
         && !this.#startupSync) return;
       const context = { accountId: this.#binding!.accountId, ownMid: this.#ownMid ?? '',

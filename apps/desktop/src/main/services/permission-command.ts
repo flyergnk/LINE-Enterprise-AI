@@ -109,9 +109,14 @@ const capabilityKeys: Record<DialogueCapability, LinePromptKey> = {
   'chat_folder.write': 'permissionCapFolderWrite',
   'project_folder.read': 'permissionCapProjectFolderRead',
   'project_folder.write': 'permissionCapProjectFolderWrite',
+  'call.answer': 'permissionCapCallAnswer',
 };
 /** The catalog entries that the dialogue lists, in catalog order. */
 const dialogueCapabilities = AGENT_PERMISSIONS.filter((entry) => entry.id !== SETTINGS_ONLY_CAPABILITY);
+/** The permission that has effect in a direct chat only (a 1:1 call). Groups and rooms do not list it. */
+const DIRECT_ONLY_CAPABILITY: AgentPermissionId = 'call.answer';
+/** The capabilities that the dialogue lists for a chat type, in catalog order. */
+const capabilitiesOf = (chatType: string) => dialogueCapabilities.filter((entry) => entry.id !== DIRECT_ONLY_CAPABILITY || chatType === 'direct');
 /** Turning this ON widens what the Agent can write, so it needs a confirmation. */
 const riskyCapabilities: ReadonlySet<AgentPermissionId> = new Set<AgentPermissionId>(['project_folder.write']);
 const doneWords: ReadonlySet<string> = new Set(['0', '完成', 'done', '結束', '完了', '완료', '取消', 'cancel']);
@@ -203,7 +208,7 @@ const personalOf = (state: PermissionState): PersonRef[] => state.subjects.filte
  * resolveUserPermissions and the Settings page: this chat's rule, the person's account-wide rule, the everyone rule,
  * the global default, then the catalog default. `version` is the version of this chat's own rule (0 when none).
  */
-const capabilityStates = (state: PermissionState, subject: CapSubject) => dialogueCapabilities.map((entry) => {
+const capabilityStates = (state: PermissionState, subject: CapSubject) => capabilitiesOf(subject.chatType).map((entry) => {
   const scoped = state.rules.find((rule) => rule.permission === entry.id && rule.subject.kind === 'USER' && rule.subject.mid === subject.mid
     && rule.chatType === subject.chatType && rule.chatId === subject.chatId);
   const user = state.rules.find((rule) => rule.permission === entry.id && rule.subject.kind === 'USER' && rule.subject.mid === subject.mid && rule.chatType === null);
@@ -674,7 +679,7 @@ export class PermissionCommandService {
       }
       return items;
     });
-    const labels = dialogueCapabilities.map((entry) => linePrompt(this.locale, capabilityKeys[entry.id as DialogueCapability]));
+    const labels = capabilitiesOf(first.chatType).map((entry) => linePrompt(this.locale, capabilityKeys[entry.id as DialogueCapability]));
     if (first.chatType !== 'direct' && !community) labels.push(linePrompt(this.locale, 'permissionCapGroupAdmin'));
     const current = labels.map((_, index) => perSubject.map((items) => items[index]!.allowed));
     const values = current.map((row): boolean | null => row.every(Boolean) ? true : row.some(Boolean) ? null : false);
@@ -693,15 +698,16 @@ export class PermissionCommandService {
     const selection = this.parse(pending, text);
     if (selection?.kind === 'done') { await this.reply(envelope, linePrompt(this.locale, 'permissionCapDone', { name: String(pending.changed) })); return; }
     if (!selection) { await this.reply(envelope, linePrompt(this.locale, 'permissionCancelled')); return; }
+    const listed = capabilitiesOf(pending.subjects[0]!.chatType);
     const toggles = selection.indexes.map((index): Toggle => {
       // From yes to no; from no or mixed to yes. Only the persons whose value changes are written.
       const effect = pending.values[index] === true ? 'DENY' : 'ALLOW';
       const writes = pending.subjects.flatMap((subject, person) => pending.current[index]![person] === (effect === 'ALLOW') ? []
         : [{ subject, expectedVersion: pending.versions[index]![person]! }]);
-      if (index >= dialogueCapabilities.length) {
+      if (index >= listed.length) {
         return { permission: GROUP_ADMIN_TOGGLE, effect, label: linePrompt(this.locale, 'permissionCapGroupAdmin'), writes };
       }
-      const permission = dialogueCapabilities[index]!.id as DialogueCapability;
+      const permission = listed[index]!.id as DialogueCapability;
       return { permission, effect, label: linePrompt(this.locale, capabilityKeys[permission]), writes };
     });
     // Turning on the group admin role also needs a confirmation: it opens the management commands of the group.

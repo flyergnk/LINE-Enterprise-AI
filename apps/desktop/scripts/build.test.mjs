@@ -61,9 +61,9 @@ test('the NSIS installer runs the app once in first-run setup mode', async () =>
   assert.match(script, /ExecWait '"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}" --first-run-setup'/);
 });
 
-test('the packaging config uses maximum compression and keeps bundled npm packages out of app.asar', async () => {
+test('the packaging config uses normal compression and keeps bundled npm packages out of app.asar', async () => {
   const config = await readFile(path.join(import.meta.dirname, '..', '..', '..', 'electron-builder.yml'), 'utf8');
-  assert.match(config, /^compression: maximum$/m);
+  assert.match(config, /^compression: normal$/m);
   assert.match(config, /^ {2}- '!node_modules\{,\/\*\*\/\*\}'$/m);
 });
 

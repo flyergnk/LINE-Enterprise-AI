@@ -238,6 +238,8 @@ export class AccountRepository {
       await transitionAgentJobStatus(client, 'cancelled',
         "account_id=$1 AND source_type='line' AND creation_epoch=$2 AND status IN ('queued','running')",
         [accountId, expectedControlEpoch]);
+      // A running call job has no creation epoch: a control change ends it too. The call checks the status at each turn and hangs up.
+      await transitionAgentJobStatus(client, 'cancelled', "account_id=$1 AND source_type='call' AND status='running'", [accountId]);
       await client.query(
         `UPDATE agent_deliveries d SET status=CASE WHEN d.status='sending' THEN 'unknown' ELSE 'cancelled' END,updated_at=now()
          FROM agent_jobs j WHERE j.job_id=d.job_id AND j.account_id=$1 AND j.source_type='line' AND j.creation_epoch=$2
@@ -781,6 +783,8 @@ export class AccountRepository {
         cancelledJobs = await transitionAgentJobStatus(client, 'cancelled',
           "account_id = $1 AND source_type = 'line' AND creation_epoch = $2 AND status IN ('queued', 'running')",
           [revokedAccountId, expectedEpoch]);
+        // A running call job has no creation epoch: the revoke ends it too.
+        await transitionAgentJobStatus(client, 'cancelled', "account_id = $1 AND source_type = 'call' AND status = 'running'", [revokedAccountId]);
         await client.query(
           `UPDATE agent_deliveries d SET status = CASE WHEN d.status = 'sending' THEN 'unknown' ELSE 'cancelled' END, updated_at = now()
            FROM agent_jobs j WHERE j.job_id = d.job_id AND j.account_id = $1 AND j.source_type = 'line'

@@ -456,7 +456,7 @@ describe('FriendEnrollmentService', () => {
     expect(ctx.workers.send.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'sendText', chatType: 'group', chatId: 'origin-room' });
   });
 
-  it('creates a CHAT grant when only ACCOUNT authorization exists, then reports an exact repeat as active', async () => {
+  it('reports an existing ACCOUNT authorization as already present for a group, and an exact CHAT repeat as active', async () => {
     const ctx = setup();
     ctx.whitelist.getActiveAuthorization
       .mockResolvedValueOnce({ scopeKind: 'ACCOUNT' } as never)
@@ -475,7 +475,7 @@ describe('FriendEnrollmentService', () => {
     expect(ctx.whitelist.getActiveAuthorization).toHaveBeenNthCalledWith(1, 'account-a', targetMid,
       { kind: 'CHAT', chatType: 'group', chatId: 'origin-room' });
     expect(ctx.workers.send.mock.calls.at(-1)?.[0]).toMatchObject({
-      type: 'sendText', chatType: 'group', chatId: 'origin-room', text: '[系統] 已完成此群組的使用者授權。',
+      type: 'sendText', chatType: 'group', chatId: 'origin-room', text: '[系統] 此使用者已具備此群組的授權。',
     });
 
     await confirmGroupEnrollment('repeat');

@@ -21,7 +21,7 @@ internal static class SqliteFixtureHarness {
     string databaseDirectory = Path.Combine(lineRoot, "Data", "db");
     Directory.CreateDirectory(databaseDirectory);
     Directory.CreateDirectory(root);
-    string database = hold ? Path.Combine(databaseDirectory, "messages.edb") : Path.Combine(root, "fixture.edb");
+    string database = hold ? Path.Combine(databaseDirectory, "qw00112233445566778899aabbccdd.edb") : Path.Combine(root, "fixture.edb");
     byte[] key = System.Text.Encoding.ASCII.GetBytes("0123456789abcdef0123456789abcdef");
     Sqlite3Mc writer = null;
     string[] initialRows = null;

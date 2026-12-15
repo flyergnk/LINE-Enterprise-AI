@@ -5,5 +5,6 @@ export {
   VOICE_OPENAI_MODELS, VOICE_PRINCIPAL_ID, VOICE_ROUTES, type VoiceSettingName, type VoiceSettings,
 } from './voice-settings.js';
 export { VoiceDownloads, type VoiceItemState, type VoiceItemStatus } from './voice-downloads.js';
-export type { CallAgentDeps } from './call-agent.js';
+export { detectNvidiaGpu, type GpuInfo } from './gpu-detect.js';
+export type { CallAgentDeps, CallJobPlan, CallJobProvider } from './call-agent.js';
 export type { VoiceRoute } from './voice-types.js';

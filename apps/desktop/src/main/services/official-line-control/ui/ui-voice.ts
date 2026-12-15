@@ -4,7 +4,7 @@
 import {
   OFFICIAL_LINE_VOICE_ANSWER_DELAY_MAX_MS as VOICE_ANSWER_DELAY_MAX_MS, OFFICIAL_LINE_VOICE_ITEMS as VOICE_ITEMS,
   OFFICIAL_LINE_VOICE_LOCAL_MODELS as VOICE_LOCAL_MODELS, OFFICIAL_LINE_VOICE_OPENAI_MODELS as VOICE_OPENAI_MODELS,
-  OFFICIAL_LINE_VOICE_ROUTES as VOICE_ROUTES,
+  OFFICIAL_LINE_VOICE_ROUTES as VOICE_ROUTES, OFFICIAL_LINE_VOICE_WHISPER_BACKENDS as VOICE_WHISPER_BACKENDS,
 } from '@line-agent/contracts';
 import type { SettingChange } from './ui-model.js';
 
@@ -26,6 +26,7 @@ export interface VoiceUiSettings {
   openaiModel: typeof VOICE_OPENAI_MODELS[number];
   localModel: typeof VOICE_LOCAL_MODELS[number];
   ttsVoice: string;
+  whisperBackend: typeof VOICE_WHISPER_BACKENDS[number];
 }
 export type VoiceUiSettingName = keyof VoiceUiSettings;
 
@@ -45,6 +46,7 @@ export interface VoiceUiView extends VoiceUiSettings {
   devices: Array<{ id: string; name: string; isDefault: boolean }> | null;
   outputIsCapture: boolean;
   voices: Array<{ name: string; culture: string }> | null;
+  gpu: { nvidia: boolean; driverOk: boolean; name: string | null; driver: string | null };
 }
 
 /** The ports of the voice part. The assembly point builds them from the call repository, the key store, the downloads and the media client. */
@@ -65,6 +67,8 @@ export interface OfficialLineUiVoiceDeps {
     download(item: VoiceUiItem, signal: AbortSignal): Promise<void>;
     remove(item: VoiceUiItem): Promise<void>;
   };
+  /** The NVIDIA GPU of this computer (no network request). Absent: no GPU is reported. */
+  gpu?(): Promise<{ nvidia: boolean; driverOk: boolean; name: string | null; driver: string | null }>;
   /** The synthesis voices, or the real code of the media program. An entry can have more fields than the page shows. */
   listVoices(): Promise<{ ok: true; voices: Array<{ name: string; culture: string }> } | { ok: false; code: string }>;
   /** Speaks the fixed test text with `voice` to the playback device `deviceId`. It resolves after both media processes ended. */
@@ -97,7 +101,7 @@ const safeCode = (code: string): string => (CODE_PATTERN.test(code) ? code : 'me
 /** Short names for the audit code (the code allows 39 characters and letters, digits, `_` and `-` only). */
 const OPENAI_SHORT = { 'gpt-realtime-2.1-mini': 'mini', 'gpt-realtime-2.1': 'full' } as const;
 const LOCAL_SHORT = { small: 'small', medium: 'medium', 'large-v3-turbo': 'turbo' } as const;
-const ITEM_SHORT = { program: 'program', ...LOCAL_SHORT } as const;
+const ITEM_SHORT = { program: 'program', 'program-cuda': 'cuda', ...LOCAL_SHORT } as const;
 const FAIL_SHORT: Record<string, string> = {
   voice_download_timeout: 'timeout', voice_download_refused: 'refused', voice_download_hash_mismatch: 'hash', voice_extract_failed: 'extract',
 };
@@ -198,7 +202,8 @@ export function createVoiceUi(ctx: VoiceUiContext): VoiceUi {
         ? listed.voices.filter((item) => item.name.length > 0 && item.name.length <= VOICE_NAME_MAX && item.culture.length <= VOICE_CULTURE_MAX)
           .map((item) => ({ name: item.name, culture: item.culture }))
         : null), () => null);
-      return { ok: true, value: { ...settings, hasKey, downloads, devices, outputIsCapture, voices } };
+      const gpu = await (voice.gpu?.() ?? Promise.resolve(null)).catch(() => null) ?? { nvidia: false, driverOk: false, name: null, driver: null };
+      return { ok: true, value: { ...settings, hasKey, downloads, devices, outputIsCapture, voices, gpu } };
     },
 
     async setVoiceSetting(input) {
@@ -246,6 +251,11 @@ export function createVoiceUi(ctx: VoiceUiContext): VoiceUi {
         const done = await write({ localModel: value }, { kind: 'voice_local_model', from: LOCAL_SHORT[current.localModel], to: LOCAL_SHORT[value] });
         if (done.ok) changed();
         return done;
+      }
+      if (name === 'whisperBackend') {
+        if (!isOneOf(VOICE_WHISPER_BACKENDS, value)) return failed('official_line_ui_invalid_input');
+        if (value === current.whisperBackend) return { ok: true, value: current };
+        return write({ whisperBackend: value }, { kind: 'voice_whisper_backend', from: current.whisperBackend, to: value });
       }
       if (name === 'ttsVoice') {
         if (typeof value !== 'string' || value.length === 0) return failed('official_line_ui_invalid_input');

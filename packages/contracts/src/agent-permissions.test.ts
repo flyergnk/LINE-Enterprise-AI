@@ -27,6 +27,7 @@ describe('Agent permission registry', () => {
       ['agent.local_tools', 'DENY', 'PROVIDER_WORKSPACE'],
       ['project_folder.read', 'ALLOW', 'CURRENT_CHAT'],
       ['project_folder.write', 'DENY', 'CURRENT_CHAT'],
+      ['call.answer', 'DENY', 'ACCOUNT'],
     ]);
     expect(AGENT_PERMISSIONS.find((entry) => entry.id === 'chat_folder.read')?.label).toBe('讀取本聊天室資料夾');
     expect(AGENT_PERMISSIONS.find((entry) => entry.id === 'chat_folder.write')?.label).toBe('寫入本聊天室資料夾');

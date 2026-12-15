@@ -1,4 +1,4 @@
-import { McpDomainError } from '@line-agent/database';
+import { McpDomainError, mcpRequestCancelled } from '@line-agent/database';
 
 /** Concurrency limit, cancellation and shutdown tracking for MCP requests. */
 export class McpRequestSlots {
@@ -27,7 +27,7 @@ export class McpRequestSlots {
       );
     }
     const controller = new AbortController();
-    const abort = () => controller.abort(parentSignal?.reason ?? new Error('MCP request cancelled'));
+    const abort = () => controller.abort(parentSignal?.reason ?? mcpRequestCancelled());
     if (parentSignal?.aborted) abort();
     else parentSignal?.addEventListener('abort', abort, { once: true });
     this.activeControllers.add(controller);
@@ -55,7 +55,7 @@ export class McpRequestSlots {
 
   /** Shutdown steps (c) and (d): abort active requests, then wait for all of them. */
   async abortAndDrain(): Promise<void> {
-    for (const controller of this.activeControllers) controller.abort(new Error('MCP service shutting down'));
+    for (const controller of this.activeControllers) controller.abort(mcpRequestCancelled());
     await Promise.allSettled([...this.inFlight]);
   }
 }

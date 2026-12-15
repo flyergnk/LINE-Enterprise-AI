@@ -147,6 +147,18 @@ export function externalMonitorDatabaseFailure(error: unknown, stage: ExternalMo
     ? 'external_monitor_database_failed' : known, stage, undefined, undefined, safeErrorCode(error));
 }
 
+/**
+ * Detail of the audit row of one external-monitor failure: `code:<safe error code>` and `reader:<whitelisted reader code>`
+ * joined by a dot. Each part exists only when its value passes the safe-code check. Empty when neither exists.
+ */
+export function externalMonitorAuditDetail(errorCode: string | undefined, readerDetail: string | undefined): string {
+  const parts: string[] = [];
+  if (errorCode && /^[A-Za-z0-9_-]{1,60}$/.test(errorCode)) parts.push(`code:${errorCode}`);
+  if (readerDetail && errorCodePattern.test(readerDetail)
+    && (externalMonitorFailureDetails.includes(readerDetail as ExternalMonitorFailureDetail) || nativeFailureCodes.has(readerDetail))) parts.push(`reader:${readerDetail}`);
+  return parts.join('.');
+}
+
 export async function recordExternalMonitorDiagnostic(
   filePath: string | undefined,
   stage: ExternalMonitorFailureStage,

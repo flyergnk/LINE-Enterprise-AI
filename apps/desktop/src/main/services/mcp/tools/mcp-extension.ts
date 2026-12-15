@@ -50,7 +50,7 @@ export async function callMcpExtensionTool(
     execute: async ({ client, principalId }) => {
       const row = (await client.query<{ source_type: string; account_id: string | null; chat_type: string | null; chat_id: string | null }>(
         'SELECT source_type, account_id, chat_type, chat_id FROM agent_jobs WHERE job_id = $1', [context.jobId])).rows[0];
-      const chat = row && row.source_type === 'line' && row.account_id && row.chat_id && row.chat_type && CHAT_TYPES.includes(row.chat_type)
+      const chat = row && (row.source_type === 'line' || row.source_type === 'call') && row.account_id && row.chat_id && row.chat_type && CHAT_TYPES.includes(row.chat_type)
         ? { accountId: row.account_id, chatType: row.chat_type as AgentMcpRequestChat['chatType'], chatId: row.chat_id } : null;
       return { data: { principalId, chat }, resultCount: 0 };
     },

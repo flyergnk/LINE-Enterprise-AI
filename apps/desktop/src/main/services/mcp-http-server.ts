@@ -2,8 +2,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
 import { INTERNAL_MCP_TOKEN_PREFIX } from './internal-mcp-capabilities.js';
-import { CODEX_ASSIST_TOOL_NAME, OFFICIAL_LINE_CALL_ACTION_TOOL_NAMES, OFFICIAL_LINE_DELETE_MESSAGE_TOOL_NAME, OFFICIAL_LINE_FIND_CHAT_TOOL_NAME, OFFICIAL_LINE_SEND_TOOL_NAME, SEND_TO_TARGET_TOOL_NAME, WAIT_FOR_ADMIN_REPLY_TOOL_NAME } from '@line-agent/contracts';
-import { isAcpBotTokenText } from '@line-agent/database';
+import { CODEX_ASSIST_TOOL_NAME, LINE_CALL_ACTION_TOOL_NAMES, OFFICIAL_LINE_CALL_ACTION_TOOL_NAMES, OFFICIAL_LINE_DELETE_MESSAGE_TOOL_NAME, OFFICIAL_LINE_FIND_CHAT_TOOL_NAME, OFFICIAL_LINE_SEND_TOOL_NAME, SEND_TO_TARGET_TOOL_NAME, WAIT_FOR_ADMIN_REPLY_TOOL_NAME } from '@line-agent/contracts';
+import { McpDomainError, isAcpBotTokenText, mcpRequestCancelled } from '@line-agent/database';
 import { REQUEST_PERMISSION_TOOL_NAME, type McpService } from './mcp-service.js';
 
 export const MCP_HTTP_HOST = '127.0.0.1' as const;
@@ -47,7 +47,8 @@ const isSendToTargetCall = (body: unknown): boolean => isInternalToolCall(body, 
   // official_line_find_chat drives the official LINE client (up to about one minute), far above the default 5 s backstop (official-line-control.md).
   || isInternalToolCall(body, OFFICIAL_LINE_FIND_CHAT_TOOL_NAME)
   // The four call action tools wait up to 30 s for the UIA action and then up to 8 s for a refresh: the same limit as the find tool.
-  || OFFICIAL_LINE_CALL_ACTION_TOOL_NAMES.some((name) => isInternalToolCall(body, name));
+  || OFFICIAL_LINE_CALL_ACTION_TOOL_NAMES.some((name) => isInternalToolCall(body, name))
+  || LINE_CALL_ACTION_TOOL_NAMES.some((name) => isInternalToolCall(body, name));
 
 /**
  * official_line_send waits up to 600 s for an approval and then sends up to 10 items through the paced queue. The dispatcher starts no item after
@@ -212,15 +213,15 @@ export class McpHttpServer {
     this.inFlightControllers.add(controller);
     res.once('close', () => {
       this.inFlightResponses.delete(res);
-      if (!res.writableEnded) controller.abort(new Error('MCP client disconnected'));
+      if (!res.writableEnded) controller.abort(mcpRequestCancelled());
       this.inFlightControllers.delete(controller);
     });
-    req.once('aborted', () => controller.abort(new Error('MCP client disconnected')));
+    req.once('aborted', () => controller.abort(mcpRequestCancelled()));
 
     const onTimeout = () => {
       timer = undefined;
       if (!res.writableEnded) {
-        controller.abort(new Error('MCP request timed out'));
+        controller.abort(new McpDomainError('MCP_REQUEST_TIMEOUT', 'MCP request timed out.'));
         this.sendJson(res, 504, {
           jsonrpc: '2.0',
           id: null,
@@ -381,7 +382,7 @@ export class McpHttpServer {
       const srv = this.server;
       this.server = null;
       this.boundPort = null;
-      for (const controller of this.inFlightControllers) controller.abort(new Error('MCP HTTP server shutting down'));
+      for (const controller of this.inFlightControllers) controller.abort(mcpRequestCancelled());
       if (!srv) return;
 
       for (const res of this.inFlightResponses) {

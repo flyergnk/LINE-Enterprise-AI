@@ -3,7 +3,7 @@ import { LineWorkerCommandSchema, LineWorkerEventSchema, LOGIN_FAILURES,
 import { resolveLineTransport, type LinejsTransportKind } from '@line-agent/contracts';
 import { createLinejsClientEngine } from './linejs-client-engine.js';
 import { isChromeLtsmUnavailable } from './chrome-ltsm-error.js';
-import { LineWorkerLoop, type LineTransport, type LineWorkerOptions } from './worker-loop.js';
+import { LineWorkerLoop, type CallAudioPort, type LineTransport, type LineWorkerOptions } from './worker-loop.js';
 import { createWindowsAttachmentBroker } from './windows-attachment-broker.js';
 import { DIAGNOSTIC_OPERATIONS, diagnosticFailure, type SafeDiagnostic } from '@line-agent/contracts';
 import { isLineServerRejection } from './line-server-error.js';
@@ -49,7 +49,8 @@ function operationError(command: LineWorkerCommand | undefined): Readonly<{ code
 }
 
 export interface WorkerPort {
-  onMessage(handler: (value: unknown) => void): void;
+  /** `ports` are the transferred message ports of the message (an `answerCall` command carries one private call port). */
+  onMessage(handler: (value: unknown, ports?: readonly unknown[]) => void): void;
   postMessage(value: LineWorkerEvent): void | Promise<void>;
 }
 
@@ -150,6 +151,16 @@ export function runWorkerLoopOnPort(port: WorkerPort, factory: (init: Init) => P
     : command.type === 'downloadAttachment' ? `attachment:${command.accountId}:${command.workerInstanceId}`
       : command.type === 'cancelAttachmentDownload' ? `cancel:${command.accountId}:${command.workerInstanceId}`
         : `control:${command.accountId}:${command.workerInstanceId}`;
+  // The private port of each `answerCall` command, from the receipt of the command until `execute` hands it to the loop.
+  const callPorts = new Map<string, CallAudioPort>();
+  const closeCallPort = (callId: string): void => {
+    const callPort = callPorts.get(callId);
+    callPorts.delete(callId);
+    try { callPort?.close(); } catch { /* the port is already closed */ }
+  };
+  const isCallPort = (value: unknown): value is CallAudioPort => typeof value === 'object' && value !== null
+    && typeof (value as { postMessage?: unknown }).postMessage === 'function' && typeof (value as { on?: unknown }).on === 'function'
+    && typeof (value as { close?: unknown }).close === 'function';
   const emit = (event: LineWorkerEvent) => port.postMessage(LineWorkerEventSchema.parse(event));
   const execute = async (input: unknown, supplied?: LineWorkerCommand): Promise<void> => {
     let command: LineWorkerCommand | undefined;
@@ -185,8 +196,14 @@ export function runWorkerLoopOnPort(port: WorkerPort, factory: (init: Init) => P
         return;
       }
       commandExecutionStarted = true;
+      if (command.type === 'answerCall') {
+        const callPort = callPorts.get(command.callId);
+        callPorts.delete(command.callId);
+        if (callPort) loop.attachCallPort(command.callId, callPort);
+      }
       await loop.handle(command);
     } catch (error) {
+      if (command?.type === 'answerCall') closeCallPort(command.callId);
       if (!binding) return; // There is no trusted account/instance to address.
       const identity = workerIdentity()!;
       if (command?.type === 'loginQr' || command?.type === 'loginToken') {
@@ -215,7 +232,7 @@ export function runWorkerLoopOnPort(port: WorkerPort, factory: (init: Init) => P
           : { code: 'INVALID_COMMAND' as const, message: 'Worker command rejected' };
         const serverRejection = isLineServerRejection(error) ? error : null;
         if (serverRejection) flushTrafficLogSync(); // The response of the rejected call must be on disk before Main reacts.
-        const base = diagnosticFailure(command?.type === 'refreshCatalog' ? 'catalog_refresh' : command?.type === 'addFriendByBasis' || command?.type === 'generateOwnTicket' ? 'addFriendByMid' : command?.type === 'readContactRelation' ? 'checkFriendRelation' : command?.type ?? rejectedOperation(input), commandExecutionStarted ? 'execute'
+        const base = diagnosticFailure(command?.type === 'refreshCatalog' ? 'catalog_refresh' : command?.type === 'addFriendByBasis' || command?.type === 'generateOwnTicket' ? 'addFriendByMid' : command?.type === 'readContactRelation' ? 'checkFriendRelation' : command?.type === 'answerCall' || command?.type === 'hangUpCall' ? 'unknown' : command?.type ?? rejectedOperation(input), commandExecutionStarted ? 'execute'
             : command?.type === 'init' && initializing ? 'bootstrap' : 'admission', error);
         // The event code is the fixed operation code. The real error class, method and code stay in the diagnostic detail and status.
         const fallbackDetail = base.detail === undefined && !serverRejection ? buildLoginFailureDetail(error) : undefined;
@@ -240,8 +257,14 @@ export function runWorkerLoopOnPort(port: WorkerPort, factory: (init: Init) => P
       } else reactionActive = false;
     });
   };
-  port.onMessage((input) => {
+  port.onMessage((input, ports) => {
     const parsed = LineWorkerCommandSchema.safeParse(input);
+    // The private port of an answer command. A command that is not an answer, or that has no usable port, closes every port it carries.
+    const carried = (ports ?? []).filter(isCallPort);
+    if (parsed.success && parsed.data.type === 'answerCall' && carried.length === 1) {
+      closeCallPort(parsed.data.callId);
+      callPorts.set(parsed.data.callId, carried[0]!);
+    } else for (const callPort of carried) { try { callPort.close(); } catch { /* the port is already closed */ } }
     if (parsed.success && parsed.data.type === 'init' && !binding && !reservedBinding) {
       reservedBinding = parsed.data;
       initializationReady = new Promise<void>((resolve) => { resolveInitialization = resolve; });
@@ -313,6 +336,7 @@ export function runWorkerLoopOnPort(port: WorkerPort, factory: (init: Init) => P
     const key = capabilityKey(command);
     const pending = capabilityPending.get(key) ?? 0;
     if (pending >= MAX_CAPABILITY_PENDING) {
+      if (command.type === 'answerCall') closeCallPort(command.callId);
       const requestBinding = { accountId: command.accountId, workerInstanceId: command.workerInstanceId,
         controlEpoch: command.controlEpoch,
         ...(command.transportOwnerId === undefined ? {} : { transportOwnerId: command.transportOwnerId }),

@@ -3,11 +3,15 @@ import { diagnosticFailure, isLinejsTransport, resolveLineTransport, safeErrorCo
 import { isLocalAgentRoom, LineWorkerCommandSchema, LineWorkerEventSchema, WORKER_PROTOCOL_VERSION, type ComponentHealth, type LineWorkerCommand, type LineWorkerEvent, type TalkCursorV1Dto, type WorkerBinding } from '@line-agent/contracts';
 import type { IntegratedWorkerGateway, SendMediaRequest } from './connected-facade.js';
 import { ManualSendNotStartedError } from './services/manual-send-errors.js';
+import type { CallAnswerOutcome, CallChannel, CallMainPort, CallWorkerEvent } from './services/agent-line-call/gateway-types.js';
+
+/** The longest wait for the answer result of the worker (the answer itself has a limit of 10 s in the worker). */
+const CALL_ANSWER_RESULT_TIMEOUT_MS = 15_000;
 
 type Bound = WorkerBinding & { mode: 'ACTIVE_CONTROL' | 'MONITOR_ONLY' | 'PAUSED' };
 type AccountAuthority = Readonly<{ intentGeneration: number; controlEpoch: number; mode: Bound['mode'];
   readGrantVersion: number; writeGrantVersion: number; downloadGrantVersion: number }>;
-type Child = { postMessage(value: unknown): void; kill(): void; on(event: 'message' | 'exit', listener: (value?: unknown) => void): void;
+type Child = { postMessage(value: unknown, transfer?: unknown[]): void; kill(): void; on(event: 'message' | 'exit', listener: (value?: unknown) => void): void;
   listenerCount?(event: 'message' | 'exit'): number };
 type Pending<T> = { resolve(value: T): void; reject(error: Error): void; timer?: ReturnType<typeof setTimeout>; cleanup?: () => void;
   command?: unknown; started?: boolean;
@@ -47,6 +51,9 @@ type State = { binding: Bound; child: Child; poll: ReturnType<typeof setInterval
   relations: Map<string, Pending<Extract<LineWorkerEvent, { type: 'friendRelationResult' | 'addFriendResult' | 'ownTicketResult' | 'contactRelationResult' }>>>;
   chatResources: Map<string, Pending<Extract<LineWorkerEvent, { type: 'chatResourceResult' }>>>;
   ownProfiles: Map<string, Pending<Extract<LineWorkerEvent, { type: 'ownProfileResult' }>>>;
+  /** Agent account call: the answers that wait for the worker, and the Main ends of the ports of the calls that the worker answered. */
+  callAnswers: Map<string, Pending<CallAnswerOutcome> & { port: CallMainPort }>;
+  callPorts: Map<string, CallMainPort>;
   usedRelationRequests: Map<string, { type: 'check' | 'add' | 'ticket'; targetMid: string }>;
   modeWaiters: Map<string, Set<(value: boolean) => void>>;
   rawModeWaiters: Map<string, Set<(value: boolean) => void>>; exited: Promise<void>; resolveExited(): void };
@@ -89,6 +96,8 @@ export function createUtilityWorkerGateway(options: { spawn(binding: Bound): Chi
   onDiagnostic?: (diagnostic: SafeDiagnostic, accountId?: string) => void;
   /** Called only for slow live batches (stored > 10 s after LINE's occurredAt, or > 2 s after Main received it). */
   onIngestLatency?: (report: IngestLatencyReport) => void;
+  /** Makes one private message channel for an Agent account call (Electron `MessageChannelMain`). Absent: the gateway answers no call. */
+  createCallChannel?: () => CallChannel;
   durableCursor?(accountId: string, signal: AbortSignal): Promise<TalkCursorV1Dto | null>;
   /** Absolute path of the ltsm store root (in app userData). The gateway sends it as `chromeLtsmDir` in the init of CHROMEOS workers only. */
   chromeLtsmDir?: string;
@@ -135,6 +144,7 @@ export function createUtilityWorkerGateway(options: { spawn(binding: Bound): Chi
   let modeListener: ((binding: Bound, signal: AbortSignal) => Promise<void> | void) | undefined;
   let sendOutcomeListener: ((outcome: SendOutcomeReport) => void) | undefined;
   let restartExhaustedListener: ((accountId: string) => void) | undefined;
+  let callEventListener: ((accountId: string, event: CallWorkerEvent) => void) | undefined;
   /** Observer only. 'unknown': the send timed out or the worker reported an unknown outcome. 'definite': LINE answered sent or failed. */
   const notifySendOutcome = (state: State, outcome: SendOutcomeReport['outcome']) => {
     try { sendOutcomeListener?.({ accountId: state.binding.accountId, workerInstanceId: state.binding.workerInstanceId, outcome }); } catch { /* observer only */ }
@@ -172,6 +182,16 @@ export function createUtilityWorkerGateway(options: { spawn(binding: Bound): Chi
     status: 'unknown', messageId: null,
     error: 'TRANSPORT_OUTCOME_UNKNOWN',
   });
+  /** Removes the call entry, closes its port and tells Main with a synthetic callEnded. No-op when the call has no entry. */
+  const endCallPort = (state: State, callId: string, by: 'local' | 'remote'): void => {
+    const callPort = state.callPorts.get(callId);
+    if (!callPort) return;
+    state.callPorts.delete(callId);
+    try { callPort.close(); } catch { /* the port is already closed */ }
+    try {
+      callEventListener?.(state.binding.accountId, { ...workerBindingFields(state.binding), type: 'callEnded', callId, by });
+    } catch { /* observer only */ }
+  };
   const clearPending = (state: State, reason: string) => {
     clearTimeout(state.protocolTimer);
     for (const [requestId, pending] of state.sends) {
@@ -194,6 +214,12 @@ export function createUtilityWorkerGateway(options: { spawn(binding: Bound): Chi
     for (const pending of state.chatResources.values()) { pending.cleanup?.(); if (pending.timer) clearTimeout(pending.timer);
       pending.reject(chatResourceGatewayError(reason, 'pending_request', 'pending_stopped')); }
     for (const pending of state.ownProfiles.values()) { if (pending.timer) clearTimeout(pending.timer); pending.reject(new Error(reason)); }
+    // Agent account call: an answer that waits fails; every call port closes, which ends the call in Main.
+    for (const pending of [...state.callAnswers.values()]) pending.resolve({ ok: false, code: 'call_answer_failed:worker_stopped' });
+    state.callAnswers.clear();
+    // Each open call ends here: the port closes and Main gets a callEnded, so the account never stays busy.
+    for (const callId of [...state.callPorts.keys()]) endCallPort(state, callId, 'remote');
+    state.callPorts.clear();
     for (const pending of state.relations.values()) {
       if (pending.timer) clearTimeout(pending.timer);
       const command = pending.command as Extract<LineWorkerCommand, { type: 'addFriendByMid' | 'addFriendByBasis' | 'generateOwnTicket' }> | undefined;
@@ -606,6 +632,36 @@ export function createUtilityWorkerGateway(options: { spawn(binding: Bound): Chi
       || event.transportGeneration !== state.binding.transportGeneration
       || event.writeGrantVersion !== state.binding.writeGrantVersion
       || ((state.stopping || state.retired) && !cancellationEvent)) return;
+    // Agent account call events go straight to the call module. They are not domain events and they are not stored.
+    if (event.type === 'callTrace') {
+      try { callEventListener?.(accountId, event); } catch { /* observer only */ }
+      return;
+    }
+    if (event.type === 'callIncoming') {
+      if (relationControlCurrent(state)) { try { callEventListener?.(accountId, event); } catch { /* observer only */ } }
+      else {
+        // The gateway refuses the call here: the audit shows this drop point.
+        try {
+          callEventListener?.(accountId, { type: 'callGatewayDrop', accountId, callId: event.callId, code: 'gateway_relation_control_not_current' });
+        } catch { /* observer only */ }
+      }
+      return;
+    }
+    if (event.type === 'callCancelled' || event.type === 'callEnded') {
+      if (event.type === 'callEnded') {
+        const callPort = state.callPorts.get(event.callId);
+        state.callPorts.delete(event.callId);
+        try { callPort?.close(); } catch { /* the port is already closed */ }
+      } else state.callPorts.delete(event.callId);
+      try { callEventListener?.(accountId, event); } catch { /* observer only */ }
+      return;
+    }
+    if (event.type === 'callAnswerResult') {
+      const pending = state.callAnswers.get(event.callId);
+      if (!pending) return;
+      pending.resolve(event.ok ? { ok: true, port: pending.port } : { ok: false, code: event.code ?? 'call_answer_failed' });
+      return;
+    }
     if (catalogEvent(event)) {
       const pending = state.catalogEvents.get(event.type);
       // A partial detail catalog must not drop a pending full catalog: merge by chatType+chatId, the newer entry wins.
@@ -945,7 +1001,7 @@ export function createUtilityWorkerGateway(options: { spawn(binding: Bound): Chi
             if (state!.protocolVerified || state!.stopping || stateFor(effective.accountId) !== state) return;
             state!.stopping = true; lifecycle.phase = 'retiring'; child.kill();
           }, responseTimeoutMs),
-          sends: new Map(), unsends: new Map(), sendQueue: [], activeSendId: undefined, uncertainSends: new Map(), downloads: new Map(), relations: new Map(), chatResources: new Map(), ownProfiles: new Map(), usedRelationRequests: new Map(), modeWaiters: new Map(), rawModeWaiters: new Map(), exited, resolveExited,
+          sends: new Map(), unsends: new Map(), sendQueue: [], activeSendId: undefined, uncertainSends: new Map(), downloads: new Map(), relations: new Map(), chatResources: new Map(), ownProfiles: new Map(), callAnswers: new Map(), callPorts: new Map(), usedRelationRequests: new Map(), modeWaiters: new Map(), rawModeWaiters: new Map(), exited, resolveExited,
           poll: setInterval(() => { if (stateFor(effective.accountId) === state) child.postMessage({ type: 'poll', ...ownerFields(effective), accountId: effective.accountId,
             workerInstanceId: state!.binding.workerInstanceId, controlEpoch: state!.binding.controlEpoch }); }, options.pollIntervalMs ?? 1500) };
         lifecycle.child = state;
@@ -1166,6 +1222,53 @@ export function createUtilityWorkerGateway(options: { spawn(binding: Bound): Chi
     onModeChange(next) { return installListener(() => modeListener, (value) => { modeListener = value; }, next); },
     onRestartExhausted(next) { return installListener(() => restartExhaustedListener, (value) => { restartExhaustedListener = value; }, next); },
     onSendOutcome(next) { return installListener(() => sendOutcomeListener, (value) => { sendOutcomeListener = value; }, next); },
+    onCallEvent(next) { return installListener(() => callEventListener, (value) => { callEventListener = value; }, next); },
+    async answerCall(accountId, request, signal) {
+      const fail = (cause: string): CallAnswerOutcome => ({ ok: false, code: `call_answer_failed:${cause}` });
+      const state = stateFor(accountId);
+      if (!state || !options.createCallChannel || closing || state.stopping || state.retired || !relationControlCurrent(state)) return fail('unavailable');
+      // One call at a time for each account.
+      if (state.callAnswers.size > 0 || state.callPorts.size > 0) return fail('busy');
+      let channel: CallChannel;
+      try { channel = options.createCallChannel(); } catch { return fail('channel_failed'); }
+      return await new Promise<CallAnswerOutcome>((resolve) => {
+        const pending: Pending<CallAnswerOutcome> & { port: CallMainPort } = {
+          port: channel.local,
+          resolve: (outcome) => {
+            if (state.callAnswers.get(request.callId) !== pending) return;
+            state.callAnswers.delete(request.callId);
+            if (pending.timer) clearTimeout(pending.timer);
+            signal?.removeEventListener('abort', onAbort);
+            if (outcome.ok) {
+              state.callPorts.set(request.callId, channel.local);
+              // A closed port (the worker side ended it, or the worker died) ends the call here too.
+              channel.local.on('close', () => { if (state.callPorts.get(request.callId) === channel.local) endCallPort(state, request.callId, 'remote'); });
+            }
+            else { try { channel.local.close(); } catch { /* the port is already closed */ } }
+            resolve(outcome);
+          },
+          reject: () => undefined,
+        };
+        const hangUp = () => {
+          try { state.child.postMessage({ type: 'hangUpCall', ...workerBindingFields(state.binding), callId: request.callId }); } catch { /* the worker is gone */ }
+        };
+        // The worker can still answer after the wait ended: the hang up ends that call. A closed local port does the same.
+        const onAbort = () => { hangUp(); pending.resolve(fail('aborted')); };
+        pending.timer = setTimeout(() => { hangUp(); pending.resolve(fail('timeout')); }, CALL_ANSWER_RESULT_TIMEOUT_MS);
+        state.callAnswers.set(request.callId, pending);
+        if (signal?.aborted) { onAbort(); return; }
+        signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+          state.child.postMessage({ type: 'answerCall', ...workerBindingFields(state.binding), callId: request.callId, deviceId: request.deviceId },
+            [channel.remote]);
+        } catch { pending.resolve(fail('post_failed')); }
+      });
+    },
+    hangUpCall(accountId, callId) {
+      const state = stateFor(accountId);
+      if (!state || state.stopping) return;
+      try { state.child.postMessage({ type: 'hangUpCall', ...workerBindingFields(state.binding), callId }); } catch { /* the worker is gone */ }
+    },
     /**
      * Kill the child of this exact binding and let the existing automatic restart start a replacement (it restores the login).
      * The restart counter restarts at zero. With a `restartPolicy`, the shared reconnect sequence counts this restart.

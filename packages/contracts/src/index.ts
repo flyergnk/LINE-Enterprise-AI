@@ -44,3 +44,4 @@ export * from './agent-memory.js';
 export * from './acp-bot.js';
 export * from './community-grants.js';
 export * from './official-line-control.js';
+export * from './agent-line-call.js';

@@ -4,7 +4,7 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { request } from 'node:https';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   VOICE_ITEM_IDS, WHISPER_RELEASE_TAG, WHISPER_SERVER_EXE_NAME, isAllowedVoiceHost, pinOf,
   type VoiceItemId, type VoicePin,
@@ -44,6 +44,9 @@ const httpsGet = (url: string, signal: AbortSignal): Promise<IncomingMessage> =>
   req.end();
 });
 
+/** The CPU program and the GPU (CUDA) program: items that are a zip with a server program, not a model file. */
+const isProgramItem = (item: VoiceItemId): boolean => item === 'program' || item === 'program-cuda';
+
 function isSafeEntryName(name: string): boolean {
   if (!name || name.includes('\0') || name.includes('\\')) return false;
   if (name.startsWith('/') || /^[A-Za-z]:/.test(name)) return false;
@@ -81,7 +84,8 @@ export class VoiceDownloads {
   private get downloadsDir(): string { return join(this.root, 'downloads'); }
   private get modelsDir(): string { return join(this.root, 'models'); }
   private get whisperDir(): string { return join(this.root, 'whisper'); }
-  private get programDir(): string { return join(this.whisperDir, WHISPER_RELEASE_TAG); }
+  /** The install folder of a program variant: the CPU build in `<tag>`, the CUDA build in `<tag>-cuda`. */
+  private programDirOf(item: VoiceItemId): string { return join(this.whisperDir, item === 'program-cuda' ? `${WHISPER_RELEASE_TAG}-cuda` : WHISPER_RELEASE_TAG); }
 
   /** Removes the `.partial` files of an earlier run. The owner calls it one time, right after it creates the object (no job runs then). */
   async initialize(): Promise<void> {
@@ -94,7 +98,7 @@ export class VoiceDownloads {
    */
   async status(selectedModel?: string): Promise<Record<VoiceItemId, VoiceItemState>> {
     const result = {} as Record<VoiceItemId, VoiceItemState>;
-    for (const item of VOICE_ITEM_IDS) result[item] = await this.statusOf(item, item === 'program' || item === selectedModel);
+    for (const item of VOICE_ITEM_IDS) result[item] = await this.statusOf(item, isProgramItem(item) || item === selectedModel);
     return result;
   }
 
@@ -121,12 +125,12 @@ export class VoiceDownloads {
 
   /** Size check only (no hashing): `absent`, `verified` (the SHA-256 passed in this run) or `unverified`. */
   private async presence(item: VoiceItemId): Promise<'absent' | 'verified' | 'unverified'> {
-    if (item !== 'program') return this.filePresence(join(this.modelsDir, pinOf(item).fileName), pinOf(item).size);
-    const marker = await this.readMarker();
+    if (!isProgramItem(item)) return this.filePresence(join(this.modelsDir, pinOf(item).fileName), pinOf(item).size);
+    const marker = await this.readMarker(item);
     if (marker === null) return 'absent';
     let result: 'verified' | 'unverified' = 'verified';
     for (const file of marker.files) {
-      const one = await this.filePresence(join(this.programDir, ...file.p.split('/')), file.size);
+      const one = await this.filePresence(join(this.programDirOf(item), ...file.p.split('/')), file.size);
       if (one === 'absent') return 'absent';
       if (one === 'unverified') result = 'unverified';
     }
@@ -149,10 +153,10 @@ export class VoiceDownloads {
   }
 
   /** The marker of the installed program folder, or null when it is missing or not valid. */
-  private async readMarker(): Promise<Marker | null> {
+  private async readMarker(item: VoiceItemId): Promise<Marker | null> {
     let marker: Marker;
-    try { marker = JSON.parse(await readFile(join(this.programDir, INSTALLED_MARKER), 'utf8')) as Marker; } catch { return null; }
-    if (marker.sha256 !== pinOf('program').sha256 || typeof marker.exe !== 'string' || !isSafeEntryName(marker.exe)
+    try { marker = JSON.parse(await readFile(join(this.programDirOf(item), INSTALLED_MARKER), 'utf8')) as Marker; } catch { return null; }
+    if (marker.sha256 !== pinOf(item).sha256 || typeof marker.exe !== 'string' || !isSafeEntryName(marker.exe)
       || !Array.isArray(marker.files) || !marker.files.some((file) => file.p === marker.exe)) return null;
     for (const file of marker.files) {
       if (typeof file.p !== 'string' || !isSafeEntryName(file.p) || typeof file.size !== 'number' || typeof file.sha256 !== 'string') return null;
@@ -165,7 +169,7 @@ export class VoiceDownloads {
    * (the status then becomes failed:voice_download_hash_mismatch). A passed check is cached for the app run.
    */
   async path(item: VoiceItemId): Promise<string | null> {
-    return item === 'program' ? this.programPath() : this.modelPath(item);
+    return isProgramItem(item) ? this.programPath(item) : this.modelPath(item);
   }
 
   /** Runs the SHA-256 check ahead of time. True when the item is present and valid. */
@@ -206,15 +210,16 @@ export class VoiceDownloads {
     return result ? file : this.markMismatch(item);
   }
 
-  private async programPath(): Promise<string | null> {
-    const marker = await this.readMarker();
+  private async programPath(item: VoiceItemId): Promise<string | null> {
+    const marker = await this.readMarker(item);
     if (marker === null) return null;
+    const directory = this.programDirOf(item);
     for (const file of marker.files) {
-      const result = await this.checkFile(join(this.programDir, ...file.p.split('/')), file.size, file.sha256);
+      const result = await this.checkFile(join(directory, ...file.p.split('/')), file.size, file.sha256);
       if (result === null) return null;
-      if (!result) return this.markMismatch('program');
+      if (!result) return this.markMismatch(item);
     }
-    return join(this.programDir, ...marker.exe.split('/'));
+    return join(directory, ...marker.exe.split('/'));
   }
 
   /** Starts nothing by itself. The caller decides when to download. Rejects with VoiceDownloadError. */
@@ -238,7 +243,7 @@ export class VoiceDownloads {
   async remove(item: VoiceItemId): Promise<void> {
     if (this.active.has(item)) throw new VoiceDownloadError('voice_download_busy');
     const pin = pinOf(item);
-    if (item === 'program') await rm(this.programDir, { recursive: true, force: true });
+    if (isProgramItem(item)) await rm(this.programDirOf(item), { recursive: true, force: true });
     else await rm(join(this.modelsDir, pin.fileName), { force: true });
     this.states.delete(item);
   }
@@ -268,7 +273,7 @@ export class VoiceDownloads {
     const partial = join(this.downloadsDir, `${pin.fileName}.${randomUUID()}.partial`);
     try {
       await this.fetchVerified(item, pin, partial, signal);
-      if (item === 'program') await this.install(pin, partial, signal);
+      if (isProgramItem(item)) await this.install(item, pin, partial, signal);
       else {
         await mkdir(this.modelsDir, { recursive: true });
         const target = join(this.modelsDir, pin.fileName);
@@ -367,17 +372,18 @@ export class VoiceDownloads {
   }
 
   /** Extracts the verified zip with tar.exe into a versioned folder and checks the server program. */
-  private async install(pin: VoicePin, zipPartial: string, signal: AbortSignal): Promise<void> {
+  private async install(item: VoiceItemId, pin: VoicePin, zipPartial: string, signal: AbortSignal): Promise<void> {
+    const programDir = this.programDirOf(item);
     const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? 'C:\\Windows';
     const tarExe = join(systemRoot, 'System32', 'tar.exe');
     const env = { SystemRoot: systemRoot, PATH: join(systemRoot, 'System32') };
     const zip = join(this.downloadsDir, pin.fileName);
     await rename(zipPartial, zip);
-    const staging = `${this.programDir}.extract-${randomUUID()}`;
+    const staging = `${programDir}.extract-${randomUUID()}`;
     let oldDir: string | undefined;
     try {
       await mkdir(this.whisperDir, { recursive: true });
-      await this.removeOldFolders();
+      await this.removeOldFolders(basename(programDir));
       const names = (await execTar(tarExe, ['-tf', zip], env, signal)).split(/\r?\n/).filter((line) => line.length > 0);
       if (names.some((name) => !isSafeEntryName(name))) throw new VoiceDownloadError('voice_extract_failed', 'unsafe entry name');
       await mkdir(staging, { recursive: true });
@@ -390,19 +396,19 @@ export class VoiceDownloads {
       const marker: Marker = { tag: WHISPER_RELEASE_TAG, sha256: pin.sha256, exe: exeRelative, files };
       await writeFile(join(staging, INSTALLED_MARKER), JSON.stringify(marker));
       // Move the old folder away first (a running program may hold files in it), then put the new one in place.
-      if (await pathExists(this.programDir)) {
-        oldDir = `${this.programDir}.old-${randomUUID()}`;
-        await rename(this.programDir, oldDir);
+      if (await pathExists(programDir)) {
+        oldDir = `${programDir}.old-${randomUUID()}`;
+        await rename(programDir, oldDir);
       }
-      try { await rename(staging, this.programDir); }
+      try { await rename(staging, programDir); }
       catch (error) {
-        if (oldDir) await rename(oldDir, this.programDir).catch(() => undefined);
+        if (oldDir) await rename(oldDir, programDir).catch(() => undefined);
         oldDir = undefined;
         throw error;
       }
       if (oldDir) await rm(oldDir, { recursive: true, force: true }).catch(() => undefined);
       // The marker holds the SHA-256 that this code computed from the extracted files, and the zip passed its streamed SHA-256.
-      for (const file of files) await this.markVerified(join(this.programDir, ...file.p.split('/')));
+      for (const file of files) await this.markVerified(join(programDir, ...file.p.split('/')));
     } catch (error) {
       await rm(staging, { recursive: true, force: true }).catch(() => undefined);
       if (error instanceof VoiceDownloadError) throw error;
@@ -414,11 +420,12 @@ export class VoiceDownloads {
   }
 
   /** Removes folders left by an earlier install whose old folder could not be deleted. Failures are ignored. */
-  private async removeOldFolders(): Promise<void> {
+  private async removeOldFolders(folderName: string): Promise<void> {
     let names: string[];
     try { names = await readdir(this.whisperDir); } catch { return; }
     for (const name of names) {
-      if (name.includes('.old-') || name.includes('.extract-')) await rm(join(this.whisperDir, name), { recursive: true, force: true }).catch(() => undefined);
+      // Only the leftovers of this program variant (`<folder>.old-…`, `<folder>.extract-…`): the other variant may install at the same time.
+      if (name.startsWith(`${folderName}.`) && (name.includes('.old-') || name.includes('.extract-'))) await rm(join(this.whisperDir, name), { recursive: true, force: true }).catch(() => undefined);
     }
   }
 }

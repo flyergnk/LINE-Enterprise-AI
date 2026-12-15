@@ -103,7 +103,7 @@ export function AgentWhitelistAddDialog({ api, accountId, view, initialMode, ini
               return <li key={person.mid}><label>
                 <input type="radio" name={radioName} value={person.mid} checked={selectedMid === person.mid} disabled={already}
                   onChange={() => setSelectedMid(person.mid)} />
-                <span>{person.name || person.mid} <code>{person.mid}</code>{already && <> <small className="muted">{desktopText('wlAddAlready')}</small></>}</span>
+                <span>{person.name || desktopText('wlAddNoName')}{already && <> <small className="muted">{desktopText('wlAddAlready')}</small></>}</span>
               </label></li>;
             })}
           </ul>}

@@ -5,7 +5,7 @@
 import type { IncomingMessage } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { resamplePcm16, splitFrames } from './audio-resample.js';
-import { audioFrameBytes, encodeAudioFrame, encodeControl, encodeVideoFrame, parseHello, type StreamControl, type StreamHello } from './stream-frame.js';
+import { audioFrameBytes, encodeAudioFrame, encodeControl, encodeVideoFrame, parseHello, parseUplinkFrame, type StreamControl, type StreamHello } from './stream-frame.js';
 import { StreamTokens } from './stream-token.js';
 
 export const CALL_STREAM_HOST = '127.0.0.1';
@@ -25,9 +25,13 @@ export interface CallStreamServerOptions {
   /** 這通電話的連線通過驗證（hello）或已關閉（null）：開始／停止擷取聲音與影像。 */
   onSession?(callId: string, hello: StreamHello | null): void;
   helloTimeoutMs?: number;
+  /** Agent account calls only: PCM16LE mono from the client at `sampleRate` (the hello rate). Absent: no uplink is accepted. */
+  onUplink?(callId: string, pcm: Uint8Array, sampleRate: number): void;
 }
 
 interface Session {
+  /** True for a call of an Agent account (own token source): the only source that may send audio to the server. */
+  agent: boolean;
   socket: WebSocket;
   callId: string;
   hello: StreamHello;
@@ -43,6 +47,8 @@ export function acceptUpgrade(headers: { origin?: string | undefined; host?: str
 
 export class CallStreamServer {
   readonly tokens = new StreamTokens();
+  /** Tokens of Agent account calls. A hello with one of these tokens opens an Agent call session (audio from the client is accepted). */
+  readonly agentTokens = new StreamTokens();
   private server: WebSocketServer | null = null;
   private port: number | null = null;
   private readonly sessions = new Map<string, Session>();
@@ -116,6 +122,7 @@ export class CallStreamServer {
     session?.socket.close(1000, 'call_ended');
     this.sessions.delete(callId);
     this.tokens.revoke(callId);
+    this.agentTokens.revoke(callId);
     if (!session) return;
     this.options.onLog?.({ callId, action: 'stream_close', result: 'call_ended' });
     this.options.onSession?.(callId, null);
@@ -124,6 +131,7 @@ export class CallStreamServer {
   async shutdown(): Promise<void> {
     for (const callId of [...this.sessions.keys()]) this.endCall(callId);
     this.tokens.revokeAll();
+    this.agentTokens.revokeAll();
     const server = this.server;
     this.server = null;
     if (!server) return;
@@ -144,10 +152,20 @@ export class CallStreamServer {
     }, this.options.helloTimeoutMs ?? HELLO_TIMEOUT_MS);
     timer.unref();
     socket.on('message', (data, isBinary) => {
-      if (session) return; // 驗證後 agent 送來的一律丟棄（只有一個方向）。
+      if (session) {
+        // After the hello the client may send audio on an Agent call only. Every other client message is dropped (one direction).
+        if (session.agent && isBinary && this.options.onUplink && this.sessions.get(session.callId) === session) {
+          const pcm = parseUplinkFrame(Buffer.isBuffer(data) ? data : Buffer.alloc(0), session.hello.sampleRate);
+          if (pcm) this.options.onUplink(session.callId, pcm, session.hello.sampleRate);
+        }
+        return;
+      }
       clearTimeout(timer);
       const hello = isBinary ? null : parseHello(Buffer.isBuffer(data) ? data.toString('utf8') : '');
-      const callId = hello ? this.tokens.verify(hello.token) : null;
+      const officialCallId = hello ? this.tokens.verify(hello.token) : null;
+      const agentCallId = hello && !officialCallId ? this.agentTokens.verify(hello.token) : null;
+      const agent = agentCallId !== null;
+      const callId = officialCallId ?? agentCallId;
       if (!hello || !callId || !this.options.isActive(callId)) {
         const result = !hello ? 'stream_hello_invalid' : !callId ? 'stream_token_invalid' : 'call_not_active';
         this.options.onLog?.({ callId, action: 'stream_connect', result });
@@ -156,7 +174,7 @@ export class CallStreamServer {
       }
       const previous = this.sessions.get(callId);
       if (previous) previous.socket.close(1000, 'replaced');
-      session = { socket, callId, hello, pendingAudio: new Uint8Array(0), lastVideoAt: 0 };
+      session = { agent, socket, callId, hello, pendingAudio: new Uint8Array(0), lastVideoAt: 0 };
       this.sessions.set(callId, session);
       this.options.onLog?.({ callId, action: 'stream_connect', result: 'ok' });
       socket.send(encodeControl({ type: 'ready', audio: { sampleRate: hello.sampleRate },

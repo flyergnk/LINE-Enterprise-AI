@@ -90,6 +90,13 @@ export class FriendWhitelistRepository {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
+      // Lock order of every grant writer and reader: scope advisory locks (ACCOUNT key, then CHAT key) -> row locks.
+      // The scope lock comes first so that grants of different chats do not wait for each other. The account row below is taken
+      // FOR SHARE: it still blocks a concurrent change of the account binding until COMMIT, but it does not conflict with the
+      // account row lock FOR SHARE of message admission, which takes its shared advisory locks after that row. An exclusive account row
+      // lock here, held while waiting for the advisory lock, would form a cycle with admission (admission: account row -> advisory;
+      // this method: advisory -> account row) and also serialize every chat on the account row.
+      await lockScope(client, targetMid, scope);
       if (enrollment) {
         const control = await client.query<{ control_epoch: string }>(
           'SELECT control_epoch FROM account_control WHERE singleton=true FOR SHARE');
@@ -101,15 +108,13 @@ export class FriendWhitelistRepository {
         `SELECT a.connection_mode,a.selected_source_id,a.selected_source_generation,a.worker_instance_id,a.worker_binding_epoch,a.mode,s.source_type,s.state AS source_state
          FROM line_accounts a LEFT JOIN line_account_sources s
            ON s.account_id=a.account_id AND s.source_id=a.selected_source_id AND s.generation=a.selected_source_generation
-         WHERE a.account_id=$1 FOR ${enrollment ? 'NO KEY UPDATE' : 'UPDATE'} OF a`, [accountId]);
+         WHERE a.account_id=$1 FOR SHARE OF a`, [accountId]);
       const currentAccount = account.rows[0];
       if (!currentAccount || currentAccount.connection_mode !== 'SYSTEM_LOGIN'
         || (currentAccount.selected_source_id !== null
           && (currentAccount.source_type !== 'SYSTEM_LOGIN' || currentAccount.source_state !== 'ACTIVE'))) {
         throw new Error('EXTERNAL_MONITOR_READ_ONLY');
       }
-      // Match admission's account-row -> ACCOUNT advisory -> CHAT advisory order.
-      await lockScope(client, targetMid, scope);
       if (enrollment) {
         if (currentAccount.mode !== 'ACTIVE_CONTROL' || currentAccount.worker_instance_id !== enrollment.workerInstanceId
           || Number(currentAccount.worker_binding_epoch) !== enrollment.controlEpoch
@@ -139,6 +144,17 @@ export class FriendWhitelistRepository {
             `SELECT 1 FROM account_administrators WHERE ${currentRoleAccountSql('$1', 'AGENT')} AND agent_role='AGENT' AND chat_type='direct'
              AND chat_id=$2 AND user_id=$3 AND role='PRIMARY_ADMIN'`, [accountId, enrollment.adminChatId, enrollment.adminUserId]);
           if (admin.rowCount !== 1) throw new Error('ENROLLMENT_AUTHORITY_CHANGED');
+        }
+      }
+      // ACCOUNT first: a CHAT grant is redundant while an ACTIVE ACCOUNT grant exists. The shared ACCOUNT lock held by lockScope blocks a
+      // concurrent ACCOUNT activation and revoke, so the answer holds until COMMIT.
+      if (scope.kind === 'CHAT') {
+        const accountGrant = await client.query<GrantRow>(
+          `SELECT ${columns} FROM line_friend_whitelist_grants
+           WHERE target_mid = $1 AND scope_kind = 'ACCOUNT' AND capability = 'AGENT_USE' AND state = 'ACTIVE'`, [targetMid]);
+        if (accountGrant.rows[0]) {
+          await client.query('COMMIT');
+          return fromRow(accountGrant.rows[0], accountId);
         }
       }
       const predicate = scopePredicate(scope, 2);
@@ -262,15 +278,14 @@ export class FriendWhitelistRepository {
     scope: FriendWhitelistScope = { kind: 'ACCOUNT' }): Promise<FriendWhitelistAuthorization | null> {
     const gate = currentRoleAccountSql('$1', 'AGENT');
     if (scope.kind === 'CHAT') {
-      const chat = await this.pool.query<GrantRow>(
+      // ACCOUNT first: when an ACCOUNT grant and a CHAT grant of this chat are both ACTIVE, the ACCOUNT grant is the result.
+      const found = await this.pool.query<GrantRow>(
         `SELECT ${columns} FROM line_friend_whitelist_grants
-         WHERE ${gate} AND target_mid = $2 AND scope_kind = 'CHAT' AND chat_type = $3 AND chat_id = $4 AND state = 'ACTIVE'`,
+         WHERE ${gate} AND target_mid = $2 AND state = 'ACTIVE'
+           AND (scope_kind = 'ACCOUNT' OR (scope_kind = 'CHAT' AND chat_type = $3 AND chat_id = $4))
+         ORDER BY (scope_kind = 'ACCOUNT') DESC LIMIT 1`,
         [accountId, targetMid, scope.chatType, scope.chatId]);
-      if (chat.rows[0]) return fromRow(chat.rows[0], accountId);
-      const account = await this.pool.query<GrantRow>(
-        `SELECT ${columns} FROM line_friend_whitelist_grants
-         WHERE ${gate} AND target_mid = $2 AND scope_kind = 'ACCOUNT' AND state = 'ACTIVE'`, [accountId, targetMid]);
-      if (account.rows[0]) return fromRow(account.rows[0], accountId);
+      return found.rows[0] ? fromRow(found.rows[0], accountId) : null;
     }
     const predicate = scopePredicate(scope, 3);
     const result = await this.pool.query<GrantRow>(

@@ -62,7 +62,7 @@ describe('native SQLite3MC reader on generated fixture data', () => {
 
   it('records bounded native SQLite3MC WAL compatibility diagnostics', async () => {
     const matrixRoot = await mkdtemp(path.join(os.tmpdir(), 'linejs-reader-wal-matrix-'));
-    const database = path.join(matrixRoot, 'LINE', 'Data', 'db', 'messages.edb');
+    const database = path.join(matrixRoot, 'LINE', 'Data', 'db', 'qw00112233445566778899aabbccdd.edb');
     const wal = database + '-wal';
     const shm = database + '-shm';
     const writer = spawn(fixturePath, ['--hold', matrixRoot], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -102,7 +102,7 @@ describe('native SQLite3MC reader on generated fixture data', () => {
         await sendWriterCommand(rotatedWriter, 'GROW', 'COMMITTED');
         await sendWriterCommand(rotatedWriter, 'CLOSE', 'CLOSING');
         await closesWithin(rotatedWriter, 5_000);
-        const rotatedDb = path.join(rotationRoot, 'LINE', 'Data', 'db', 'messages.edb');
+        const rotatedDb = path.join(rotationRoot, 'LINE', 'Data', 'db', 'qw00112233445566778899aabbccdd.edb');
         const beforeRotation = await hashFiles(database, wal);
         await copyFile(rotatedDb, database);
         if (existsSync(rotatedDb + '-wal')) await copyFile(rotatedDb + '-wal', wal);
@@ -207,7 +207,7 @@ describe('native SQLite3MC reader on generated fixture data', () => {
 
   it('rejects ambiguous EDB candidates from the injected synthetic source directory', async () => {
     await withNativeFixtureSource(async ({ root, bridgePath, processId }) => {
-      await writeFile(path.join(root, 'LINE', 'Data', 'db', 'second.edb'), 'synthetic-only');
+      await writeFile(path.join(root, 'LINE', 'Data', 'db', 'qwffeeddccbbaa998877665544332211.edb'), 'synthetic-only');
       const controller = new JsExternalReaderController(new ExternalSourceProbeAdmissionGate());
       await expect(controller.readFixtureSourcePages({ bridgePath, fixtureRoot: root, fixtureProcessId: processId,
         expectedMid: 'fixture-own-mid', deadlineUnixMs: Date.now() + 10_000, onPage: () => undefined })).rejects.toThrow();
@@ -463,7 +463,7 @@ async function withNativeFixtureSource<T>(run: (source: { root: string; bridgePa
   const bridgePath = path.join(root, 'ExternalReaderBridgeSourceTest.exe');
   const writerPath = path.join(root, 'SqliteFixtureHarness.exe');
   const linePath = path.join(root, 'LINE', 'bin', 'current', 'LINE.exe');
-  const databasePath = path.join(root, 'LINE', 'Data', 'db', 'messages.edb');
+  const databasePath = path.join(root, 'LINE', 'Data', 'db', 'qw00112233445566778899aabbccdd.edb');
   let writer: ReturnType<typeof spawn> | undefined;
   let writerOutput = '';
   let lineProcess: ReturnType<typeof spawn> | undefined;

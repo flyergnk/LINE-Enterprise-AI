@@ -1,6 +1,6 @@
 import type { ChatResourceReadCommand, ChatResourcePhotoPageShape, ConversationCatalogItem, OutgoingMention } from '@line-agent/contracts';
 import type { HistoryCursorV1 } from './cursor.js';
-import type { FriendAddResult, FriendRelation, LineTransport, SyncResult, TransportIdentity } from './worker-loop.js';
+import type { CallLink, FriendAddResult, FriendRelation, LineTransport, SyncResult, TransportIdentity } from './worker-loop.js';
 
 export class FakeLineTransport implements LineTransport {
   readonly loginCalls: ('qr' | 'token')[] = [];
@@ -157,6 +157,16 @@ export class FakeLineTransport implements LineTransport {
     onPhysicalStart();
     if (this.friendAddError) throw this.friendAddError;
     return this.friendAddResult;
+  }
+  /** Calls that the worker forgot (`dropCall`), and the answers it asked for. A test sets `answerCallHandler` to give a link. */
+  readonly droppedCalls: string[] = [];
+  readonly answerCalls: Array<{ callId: string; deviceId: string; timeoutMs: number }> = [];
+  answerCallHandler?: (callId: string, options: Readonly<{ deviceId: string; signal: AbortSignal; timeoutMs: number }>) => Promise<CallLink>;
+  dropCall(callId: string): void { this.droppedCalls.push(callId); }
+  async answerCall(callId: string, options: Readonly<{ deviceId: string; signal: AbortSignal; timeoutMs: number }>): Promise<CallLink> {
+    this.answerCalls.push({ callId, deviceId: options.deviceId, timeoutMs: options.timeoutMs });
+    if (!this.answerCallHandler) throw new Error('fake call answer unavailable');
+    return this.answerCallHandler(callId, options);
   }
   pauseSend(): () => void {
     this.sendStarted = new Promise<void>((resolve) => { this.#signalSendStarted = resolve; });

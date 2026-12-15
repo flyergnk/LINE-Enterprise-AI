@@ -14,6 +14,7 @@ import type { AgentScheduleService } from '../agent-schedule-service.js';
 import type { AgentTaskToolStore } from '../agent-task-tools.js';
 import type { CodexAssistInput, CodexAssistResult } from '../codex-assist-service.js';
 import type { OfficialLineCallTools } from '../official-line-call/index.js';
+import type { LineCallTools } from '../agent-line-call/index.js';
 import type { DeleteMessageRequest, DeleteMessageResult, FindChatRequest, FindChatResult, SendItemsRequest, SendItemsResult } from '../official-line-control/index.js';
 import type { McpChatResourceReader } from '../mcp-chat-resource-reader.js';
 import type { MessageAttachmentAccess } from '../mcp-attachment-read.js';
@@ -80,6 +81,10 @@ export type AgentScheduleToolHandler = Pick<AgentScheduleService, 'list' | 'crea
 
 export interface McpServiceOptions {
   onDiagnostic?: (diagnostic: SafeDiagnostic, identity?: import('@line-agent/contracts').DiagnosticIdentity) => void;
+  /** A call ended with the busy result (lock timeout after the retries). It is an expected result: the record is not a failure. `label` names the call. */
+  onBusy?: (label: string, identity?: import('@line-agent/contracts').DiagnosticIdentity) => void;
+  /** A call was cancelled after a tool body with a possible effect started (outcome unknown). One observed row; `label` names the call. */
+  onCancelledAfterEffect?: (label: string, identity?: import('@line-agent/contracts').DiagnosticIdentity) => void;
   pool: Pool;
   tokens: McpTokenRepository;
   messages: MessageRepository;
@@ -121,6 +126,8 @@ export interface McpServiceOptions {
    * and a call is refused with SCOPE_DENIED. The module is called through its entry file only.
    */
   officialLineCall?: OfficialLineCallTools | undefined;
+  /** The Agent account call service behind the four line_call_* tools (agent-line-call.md). Absent means the tools are never offered. */
+  lineCall?: LineCallTools | undefined;
   /** The Codex CLI behind codex_assist; absent means the tool is never offered. */
   codexAssist?: { run(input: CodexAssistInput): Promise<CodexAssistResult> };
   /** Download folders behind list/add/set/remove_chat_download_folder(s); absent means the tools are never offered. */

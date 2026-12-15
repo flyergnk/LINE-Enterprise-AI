@@ -9,20 +9,24 @@ import {
 } from '@line-agent/contracts';
 import { McpDomainError } from '@line-agent/database';
 import type { CallState, MediaClient, OfficialLineCallTools } from '../official-line-call/index.js';
-import { createCallAgent, CallAgentError, type CallAgentDeps } from './call-agent.js';
+import { MEDIA_STATS_INTERVAL_MS, MEDIA_STATS_PERIODIC_LIMIT, PeakMeter, statCount } from '../official-line-call/media-stats.js';
+import { createCallAgent, CallAgentError, type CallAgent, type CallAgentDeps } from './call-agent.js';
 import { startLocalRoute } from './local-route.js';
 import { startOpenAiRoute } from './openai-route.js';
-import { NORMAL_END_CODES, type VoiceRouteHandle } from './route-types.js';
+import { NORMAL_END_CODES, type OpenPlayback, type VoiceRouteHandle, type VoiceTraceKind } from './route-types.js';
 import type { VoiceDownloads } from './voice-downloads.js';
 import type { VoiceItemId } from './voice-pins.js';
 import { OpenAiVoiceKey, VOICE_PRINCIPAL_ID, type VoiceSettings } from './voice-settings.js';
-import { stopLeftoverWhisper, WhisperServer } from './whisper-server.js';
+import { appWhisper, type SharedWhisper } from './shared-whisper.js';
+import type { WhisperBackend, WhisperServer } from './whisper-server.js';
 
 /** Codes of the call tool guard: the tool refused before it acted in LINE, so the wiring wrote no action row. */
 const GUARD_CODES: readonly string[] = ['call_watch_unavailable', 'call_not_found', 'call_not_active', 'call_not_ringing', 'call_invalid_input'];
 const ANSWER_ACTIVE_WAIT_MS = 10_000;
 const ANSWER_ACTIVE_POLL_MS = 250;
 const STREAM_READY_TIMEOUT_MS = 5_000;
+/** At most this many utterance, reply, tts and error stage rows for one call. */
+const TRACE_GROUP_LIMIT = 20;
 /** Close reasons of the call stream server that a client may read as an end code. */
 const REASON_PATTERN = /^[a-z_]{1,40}$/;
 
@@ -36,6 +40,8 @@ export interface VoiceServiceDeps {
   downloads: Pick<VoiceDownloads, 'path'> & { verify?(item: VoiceItemId): Promise<unknown> };
   /** The global Agent persona description. */
   persona(): Promise<string>;
+  /** The greeting that the route speaks once at the start (the Agent account call gives it). Absent: no greeting and no record. Empty: no greeting (`voice_greeting_skipped`). */
+  greeting?(): Promise<string>;
   /** The Primary Admin account id (null when none). */
   accountId(): Promise<string | null>;
   agent: CallAgentDeps;
@@ -43,9 +49,18 @@ export interface VoiceServiceDeps {
   currentState(): CallState;
   /** A bounded machine slug of a failure (codes only). */
   onFailure(slug: string, error?: unknown): void;
+  /** One bounded stage record of an incoming call (a fixed code and an optional fixed info). The Agent account call gives it; it never throws into the service. */
+  onTrace?(callId: string, code: string, info?: string): void;
+  /**
+   * The playback of the caller. An Agent account call gives its uplink here, so the route plays into the call and not on a sound device.
+   * With it, the checks of the output and capture devices do not apply and the call never uses `LineMedia.exe play`.
+   */
+  openPlayback?: OpenPlayback;
   /** Test hooks. */
   connectStream?: (url: string) => WebSocket;
-  createWhisper?: () => Pick<WhisperServer, 'start' | 'transcribe' | 'stop'>;
+  createWhisper?: () => Pick<WhisperServer, 'start' | 'transcribe' | 'transcribeDetailed' | 'stop'> & { readonly backend?: WhisperBackend };
+  /** The shared whisper owner (default: the one of the app). Every service of the app uses the same owner. */
+  whisperHub?: Pick<SharedWhisper, 'acquire' | 'cleanupOnce'>;
 }
 
 interface Session {
@@ -53,10 +68,23 @@ interface Session {
   abort: AbortController;
   socket: WebSocket | null;
   route: VoiceRouteHandle | null;
+  /** The Agent of the local route (it holds the call job). Null before the route starts and for the OpenAI route. */
+  agent: CallAgent | null;
   ended: boolean;
   /** The hang-up was sent (or tried) for this session: no second one. */
   hangUpTried: boolean;
   readyTimer: NodeJS.Timeout | null;
+  startedAt: number;
+  /** The time of the stream `ready` message (null before it). */
+  readyAt: number | null;
+  audioFirstTraced: boolean;
+  traceCounts: Partial<Record<VoiceTraceKind, number>>;
+  /** Counts of the call audio frames of the stream: received from the stream, and given to the route. No audio is kept. */
+  wsFrames: number;
+  routeFrames: number;
+  routePeak: PeakMeter;
+  statsTimer: NodeJS.Timeout | null;
+  statsTicks: number;
 }
 
 /** Keeps only the characters that the audit detail allows. */
@@ -81,10 +109,24 @@ export class VoiceService {
   private stopLeftoverWhisper(): void {
     void (async () => {
       try {
-        const exePath = await this.deps.downloads.path('program');
-        if (exePath) await stopLeftoverWhisper(exePath);
+        // One cleanup for the whole app: a second service does not end the whisper process of the first. Both program variants are cleaned.
+        for (const item of ['program', 'program-cuda'] as const) {
+          const exePath = await this.deps.downloads.path(item);
+          if (exePath) await (this.deps.whisperHub ?? appWhisper).cleanupOnce(exePath);
+        }
       } catch { /* The same cleanup runs again before each whisper start. */ }
     })();
+  }
+
+  /**
+   * The whisper program to start. With the setting `gpu` and the CUDA program installed, the CUDA program runs and the CPU program (when installed)
+   * is the fallback for one start failure. Otherwise the CPU program runs. null: no program is installed.
+   */
+  private async whisperPrograms(settings: VoiceSettings): Promise<{ exePath: string; backend: 'cuda' | 'cpu'; fallback?: { exePath: string } } | null> {
+    const cpu = await this.deps.downloads.path('program');
+    const cuda = settings.whisperBackend === 'gpu' ? await this.deps.downloads.path('program-cuda') : null;
+    if (cuda) return { exePath: cuda, backend: 'cuda', ...(cpu ? { fallback: { exePath: cpu } } : {}) };
+    return cpu ? { exePath: cpu, backend: 'cpu' } : null;
   }
 
   /**
@@ -151,6 +193,29 @@ export class VoiceService {
     void tracked.finally(() => { this.work.delete(tracked); });
   }
 
+  private trace(callId: string, code: string, info?: string): void {
+    try { this.deps.onTrace?.(callId, code, info); } catch { /* the record is an observer */ }
+  }
+
+  /** A stage record of a session. Each group (utterance, reply, tts, error) gives at most `TRACE_GROUP_LIMIT` rows for a call, then one `voice_trace_limited`. */
+  private sessionTrace(session: Session, code: string, info?: string, kind: VoiceTraceKind = 'other'): void {
+    if (session.ended) return;
+    if (kind !== 'other') {
+      const count = (session.traceCounts[kind] ?? 0) + 1;
+      session.traceCounts[kind] = count;
+      if (count > TRACE_GROUP_LIMIT) {
+        if (count === TRACE_GROUP_LIMIT + 1) this.trace(session.callId, 'voice_trace_limited', `group:${kind}`);
+        return;
+      }
+    }
+    this.trace(session.callId, slugCode(code).slice(0, 67), info);
+  }
+
+  /** One `media_route` record: `ws:<frames from the stream>:rt:<frames given to the route>:pk:<peak dBFS of the route audio>`. Counts and a level only. */
+  private traceRouteMedia(session: Session): void {
+    this.trace(session.callId, 'media_route', `ws:${statCount(session.wsFrames)}:rt:${statCount(session.routeFrames)}:pk:${session.routePeak.take()}`);
+  }
+
   private fail(code: string, error?: unknown): void {
     this.deps.onFailure(`official_line_call:voice:${slugCode(code)}`, error);
   }
@@ -165,23 +230,26 @@ export class VoiceService {
 
   /** The code of a reason that stops the answer, or null when the preconditions hold. */
   private async preconditionCode(settings: VoiceSettings): Promise<string | null> {
-    const output = settings.outputDevice;
-    if (!output) return 'voice_output_device_invalid';
-    const capture = await this.deps.settings.getCaptureDevice();
-    if (!capture) return 'media_device_not_set';
-    if (output === capture) return 'voice_output_device_invalid';
-    // The output device must be in the device list. `default` counts only when the list has a default device.
-    const list = await this.deps.media.listDevices();
-    if (!list) return 'media_device_unavailable';
-    const defaultId = list.find((device) => device.isDefault)?.id ?? null;
-    if (output === 'default' ? defaultId === null : !list.some((device) => device.id === output)) return 'voice_output_device_invalid';
-    // `default` is the system default device. Both names are resolved to device ids before they are compared.
-    const resolve = (id: string): string | null => (id === 'default' ? defaultId : id);
-    // Default capture records the whole system sound: the output device then must not be the default device.
-    if (output === 'default' && capture === 'default') return 'voice_output_device_invalid';
-    if (resolve(output) !== null && resolve(output) === resolve(capture)) return 'voice_output_device_invalid';
+    // An Agent account call plays into the call (no sound device): the device checks do not apply.
+    if (!this.deps.openPlayback) {
+      const output = settings.outputDevice;
+      if (!output) return 'voice_output_device_invalid';
+      const capture = await this.deps.settings.getCaptureDevice();
+      if (!capture) return 'media_device_not_set';
+      if (output === capture) return 'voice_output_device_invalid';
+      // The output device must be in the device list. `default` counts only when the list has a default device.
+      const list = await this.deps.media.listDevices();
+      if (!list) return 'media_device_unavailable';
+      const defaultId = list.find((device) => device.isDefault)?.id ?? null;
+      if (output === 'default' ? defaultId === null : !list.some((device) => device.id === output)) return 'voice_output_device_invalid';
+      // `default` is the system default device. Both names are resolved to device ids before they are compared.
+      const resolve = (id: string): string | null => (id === 'default' ? defaultId : id);
+      // Default capture records the whole system sound: the output device then must not be the default device.
+      if (output === 'default' && capture === 'default') return 'voice_output_device_invalid';
+      if (resolve(output) !== null && resolve(output) === resolve(capture)) return 'voice_output_device_invalid';
+    }
     if (settings.route === 'openai') return (await this.deps.key.read()) === null ? 'voice_openai_key_missing' : null;
-    if ((await this.deps.downloads.path('program')) === null || (await this.deps.downloads.path(settings.localModel)) === null) return 'voice_local_not_installed';
+    if ((await this.whisperPrograms(settings)) === null || (await this.deps.downloads.path(settings.localModel)) === null) return 'voice_local_not_installed';
     // The local route runs its turns on Claude.
     if ((await this.deps.agent.provider()) !== 'claude') return 'voice_agent_provider_unsupported';
     const voices = await this.deps.media.listVoicesResult();
@@ -201,25 +269,30 @@ export class VoiceService {
     try { first = await this.deps.settings.getVoiceSettings(); }
     catch (error) { this.reportOnce('voice_settings_read_failed', error); return; }
     if (this.lastProblem === 'voice_settings_read_failed') this.lastProblem = null;
-    if (first.route === 'off') return;
+    if (first.route === 'off') { this.trace(callId, 'voice_route_off', 'read:first'); return; }
+    this.trace(callId, 'voice_armed', `route:${first.route}`);
     // The check starts now and runs during the delay. The answer waits for it after the delay.
     if (first.route === 'local') void this.deps.downloads.verify?.(first.localModel)?.catch(() => undefined);
     await this.sleep(first.answerDelayMs, abort.signal);
     if (abort.signal.aborted || this.stopped) return;
     const state = this.deps.currentState();
-    if (state.callId !== callId || state.phase !== 'ringing' || state.media !== 'voice' || !state.chatType || !state.chatId) return;
+    if (state.callId !== callId || state.phase !== 'ringing' || state.media !== 'voice' || !state.chatType || !state.chatId) {
+      this.trace(callId, 'voice_call_not_ringing', state.callId !== callId ? 'call_changed' : `phase:${state.phase}`);
+      return;
+    }
     let settings: VoiceSettings;
     try { settings = await this.deps.settings.getVoiceSettings(); }
     catch (error) { this.reportOnce('voice_settings_read_failed', error); return; }
-    if (settings.route === 'off') return;
+    if (settings.route === 'off') { this.trace(callId, 'voice_route_off', 'read:second'); return; }
     if (settings.route === 'local') await this.deps.downloads.verify?.(settings.localModel)?.catch(() => undefined);
     let problem: string | null;
     try { problem = await this.preconditionCode(settings); }
     catch (error) { this.reportOnce('voice_precondition_failed', error); return; }
     // One audit row for a code, until the code changes or the check passes (a call storm must not fill the audit).
     this.reportOnce(problem);
-    if (problem) return;
+    if (problem) { this.trace(callId, 'voice_not_configured', slugCode(problem).slice(0, 40)); return; }
     if (abort.signal.aborted || this.stopped) return;
+    this.trace(callId, 'voice_calls_answer');
     // The permission check is the answer tool itself. A refusal ends the attempt with its code in the call log; it is no failure of the service.
     // `answeringCallId` stays set until the session exists: a state change to `active` in this time is the result of our answer.
     this.answeringCallId = callId;
@@ -264,8 +337,19 @@ export class VoiceService {
 
   private async startSession(callId: string, settings: VoiceSettings, armSignal: AbortSignal): Promise<void> {
     if (this.session || this.stopped || armSignal.aborted) return;
-    const session: Session = { callId, abort: new AbortController(), socket: null, route: null, ended: false, hangUpTried: false, readyTimer: null };
+    const session: Session = { callId, abort: new AbortController(), socket: null, route: null, agent: null, ended: false, hangUpTried: false, readyTimer: null,
+      startedAt: Date.now(), readyAt: null, audioFirstTraced: false, traceCounts: {}, wsFrames: 0, routeFrames: 0, routePeak: new PeakMeter(),
+      statsTimer: null, statsTicks: 0 };
     this.session = session;
+    // The media record `media_route` (frames from the stream, frames given to the route, peak level of the route audio): every 5 s for
+    // the first periodic ticks, then once at the end of the session.
+    session.statsTimer = setInterval(() => {
+      if (session.ended) return;
+      session.statsTicks += 1;
+      this.traceRouteMedia(session);
+      if (session.statsTicks >= MEDIA_STATS_PERIODIC_LIMIT && session.statsTimer) { clearInterval(session.statsTimer); session.statsTimer = null; }
+    }, MEDIA_STATS_INTERVAL_MS);
+    session.statsTimer.unref();
     // The answer is done: a later change of this call is handled by the session.
     this.armAbort = null;
     const state = this.deps.currentState();
@@ -300,13 +384,30 @@ export class VoiceService {
         // The control messages: only `ready` and `end` matter. The text is not kept.
         let type: unknown;
         try { type = (JSON.parse(data.toString()) as { type?: unknown }).type; } catch { return; }
-        if (type === 'ready' && !session.route) { clearTimeout(readyTimer); this.track(this.startRoute(session, settings, state)); }
+        if (type === 'ready' && !session.route && session.readyAt === null) {
+          clearTimeout(readyTimer);
+          session.readyAt = Date.now();
+          this.sessionTrace(session, 'voice_stream_ready', `ms:${session.readyAt - session.startedAt}`);
+          this.track(this.startRoute(session, settings, state));
+        }
         else if (type === 'end') this.endSession(session, 'voice_call_ended');
         return;
       }
       const buffer = Buffer.isBuffer(data) ? data : Buffer.concat(Array.isArray(data) ? data : [Buffer.from(data)]);
       // Audio frame: kind 0x01, then 20 ms of PCM16. Video frames (0x02) are ignored.
-      if (buffer.length > 1 && buffer[0] === 0x01) session.route?.pushAudio(buffer.subarray(1));
+      if (buffer.length > 1 && buffer[0] === 0x01) {
+        if (!session.audioFirstTraced) {
+          session.audioFirstTraced = true;
+          this.sessionTrace(session, 'voice_audio_first', `ms:${Date.now() - (session.readyAt ?? session.startedAt)}`);
+        }
+        session.wsFrames += 1;
+        if (session.route) {
+          const pcm = buffer.subarray(1);
+          session.routeFrames += 1;
+          session.routePeak.add(pcm);
+          session.route.pushAudio(pcm);
+        }
+      }
     });
     socket.on('close', (_code: number, reason: Buffer) => {
       clearTimeout(readyTimer);
@@ -323,32 +424,50 @@ export class VoiceService {
     const events = {
       hangUp: () => { this.track(this.hangUp(session)); },
       end: (code: string) => { this.endSession(session, code); },
+      trace: (code: string, info?: string, kind?: VoiceTraceKind) => { this.sessionTrace(session, code, info, kind); },
     };
-    const outputDevice = settings.outputDevice!;
+    const startFailed = (code: string): void => {
+      this.sessionTrace(session, code, 'stage:route_start');
+      this.endSession(session, code);
+    };
+    const outputDevice = settings.outputDevice ?? '';
+    const openPlayback = this.deps.openPlayback;
     try {
+      // The greeting is read once for the call. A read that fails gives no greeting.
+      let greeting = '';
+      if (this.deps.greeting) {
+        let readFailed = false;
+        greeting = (await this.deps.greeting().catch(() => { readFailed = true; return ''; })).trim();
+        if (greeting === '') this.sessionTrace(session, 'voice_greeting_skipped', readFailed ? 'reason:read_failed' : 'reason:empty');
+      }
       if (settings.route === 'openai') {
         const apiKey = await this.deps.key.read();
-        if (!apiKey) { this.endSession(session, 'voice_openai_key_missing'); return; }
+        if (!apiKey) { startFailed('voice_openai_key_missing'); return; }
         const persona = await this.deps.persona().catch(() => '');
         if (session.ended) return;
-        session.route = startOpenAiRoute({ media: this.deps.media, outputDevice, apiKey, model: settings.openaiModel, persona, events });
+        session.route = startOpenAiRoute({ media: this.deps.media, outputDevice, ...(openPlayback ? { openPlayback } : {}), apiKey, model: settings.openaiModel, persona, ...(greeting ? { greeting } : {}), events });
       } else {
-        const exePath = await this.deps.downloads.path('program');
+        const programs = await this.whisperPrograms(settings);
         const modelPath = await this.deps.downloads.path(settings.localModel);
-        if (!exePath || !modelPath) { this.endSession(session, 'voice_local_not_installed'); return; }
+        if (!programs || !modelPath) { startFailed('voice_local_not_installed'); return; }
         const accountId = await this.deps.accountId();
-        if (!accountId || !state.chatType || !state.chatId) { this.endSession(session, 'voice_chat_unknown'); return; }
+        if (!accountId || !state.chatType || !state.chatId) { startFailed('voice_chat_unknown'); return; }
         const persona = await this.deps.persona().catch(() => '');
-        const agent = await createCallAgent(this.deps.agent, { accountId, chatType: state.chatType, chatId: state.chatId }, persona);
+        const agent = await createCallAgent(this.deps.agent, { accountId, chatType: state.chatType, chatId: state.chatId, callId: session.callId }, persona, greeting,
+          { trace: (code, info) => this.sessionTrace(session, code, info) });
+        session.agent = agent;
         if (session.ended) { agent.close(); return; }
-        const whisper = (this.deps.createWhisper ?? (() => new WhisperServer()))();
-        session.route = startLocalRoute({ media: this.deps.media, outputDevice, ttsVoice: settings.ttsVoice, whisper,
-          whisperStart: { exePath, modelPath, threads: Math.max(1, Math.min(8, os.cpus().length)) }, agent, events });
+        const whisper = (this.deps.createWhisper ?? (() => (this.deps.whisperHub ?? appWhisper).acquire()))();
+        session.route = startLocalRoute({ media: this.deps.media, outputDevice, ...(openPlayback ? { openPlayback } : {}), ttsVoice: settings.ttsVoice, whisper,
+          whisperStart: { ...programs, modelPath, threads: Math.max(1, Math.min(8, os.cpus().length)) }, agent, ...(greeting ? { greeting } : {}), events });
       }
     } catch (error) {
-      this.endSession(session, error instanceof CallAgentError ? error.code : 'voice_route_start_failed', error);
+      const code = error instanceof CallAgentError ? error.code : 'voice_route_start_failed';
+      this.sessionTrace(session, code, 'stage:route_start');
+      this.endSession(session, code, error);
       return;
     }
+    this.sessionTrace(session, 'voice_route_started', `route:${settings.route}`);
     // The session ended while the route started: stop the new route too.
     if (session.ended) await session.route?.stop();
   }
@@ -385,16 +504,28 @@ export class VoiceService {
     session.ended = true;
     session.abort.abort();
     if (session.readyTimer) clearTimeout(session.readyTimer);
+    if (session.statsTimer) clearInterval(session.statsTimer);
+    session.statsTimer = null;
+    if (session.readyAt !== null) this.traceRouteMedia(session);
     if (this.session === session) this.session = null;
+    // Before the stream was ready the real end code is the stage record of the stream; the end record follows for every session.
+    if (session.readyAt === null) this.trace(session.callId, slugCode(code).slice(0, 67), 'stage:stream');
+    this.trace(session.callId, `voice_session_end:${slugCode(code)}`.slice(0, 67), `ms:${Date.now() - session.startedAt}`);
     const normal = NORMAL_END_CODES.includes(code);
     if (!normal && !quiet) this.fail(code, error);
     const hangUpCall = !normal && code !== 'voice_stream_replaced';
     const route = session.route;
     session.route = null;
+    const agent = session.agent;
+    session.agent = null;
+    // The call job of the Agent ends with the real code of an error end (a normal end completes it).
+    if (!normal) agent?.noteFailure?.(code);
     const socket = session.socket;
     session.socket = null;
     this.track((async () => {
       await route?.stop().catch(() => undefined);
+      // The route closes the Agent when it stops. A route that never started leaves the Agent here; close is safe to repeat.
+      agent?.close();
       try { socket?.close(1000, 'voice_end'); } catch { /* ignore */ }
       if (hangUpCall) await this.hangUpAfterError(session);
     })());

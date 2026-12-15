@@ -2,7 +2,7 @@ import type { IpcRequest, IpcResult } from '@line-agent/contracts';
 import type { AgentScheduleService } from '../../services/agent-schedule-service.js';
 
 const SCHEDULE_REQUEST_TYPE_LIST = [
-  'listAgentSchedules', 'createAgentSchedule', 'updateAgentSchedule', 'deleteAgentSchedule',
+  'listAgentSchedules', 'createAgentSchedule', 'updateAgentSchedule', 'deleteAgentSchedule', 'agentScheduleRunNow',
   'listAgentScheduleRuns', 'previewAgentScheduleNewMessages', 'listAgentScheduleTargets',
 ] as const;
 
@@ -17,7 +17,7 @@ export function isScheduleRequest(request: IpcRequest): request is ScheduleReque
 
 /** The values that the schedule handler reads. */
 export interface ScheduleDispatchDeps {
-  agentSchedules: Pick<AgentScheduleService, 'list' | 'create' | 'update' | 'delete' | 'listRuns' | 'previewNewMessages' | 'listTargets'>;
+  agentSchedules: Pick<AgentScheduleService, 'list' | 'create' | 'update' | 'delete' | 'runNow' | 'listRuns' | 'previewNewMessages' | 'listTargets'>;
   failure: (requestId: string, code: string, message: string) => IpcResult;
 }
 
@@ -37,6 +37,9 @@ export async function handleScheduleRequest(request: ScheduleRequest, deps: Sche
   if (request.type === 'deleteAgentSchedule') {
     if (!await agentSchedules.delete(request.scheduleId)) return failure(requestId, 'SCHEDULE_NOT_FOUND', '找不到這個排程。');
     return { type: request.type, requestId, ok: true };
+  }
+  if (request.type === 'agentScheduleRunNow') {
+    return { type: request.type, requestId, ok: true, runId: await agentSchedules.runNow(request.scheduleId) };
   }
   if (request.type === 'listAgentScheduleRuns') {
     return { type: request.type, requestId, ok: true, runs: await agentSchedules.listRuns(request.scheduleId, request.limit) };

@@ -155,6 +155,8 @@ async function reactionHarness() {
   } });
   runWorkerLoopOnPort(channel, async () => transport);
   await channel.send({ type: 'init', ...binding, protocolVersion: 5, mode: 'ACTIVE_CONTROL', durableCursor: cursor });
+  // A reaction reaches LINE only after the LINE login has set the own MID.
+  await channel.send({ type: 'loginQr', ...binding, loginAttemptId: 'login-1' });
   const react = (requestId: string, messageId: string, reaction = 'AMAZING') => channel.send({ type: 'reactMessage', ...binding,
     chatType: 'direct', chatId: 'u-peer', requestId, messageId, reaction });
   return { seen, reactions, react, release: () => releaseFirst(), maximumActive: () => maximumActive };
@@ -199,6 +201,7 @@ it('keeps one active Reaction and coalesces pending Reactions per message', asyn
   } });
   runWorkerLoopOnPort(channel, async () => transport);
   await channel.send({ type: 'init', ...binding, protocolVersion: 5, mode: 'ACTIVE_CONTROL', durableCursor: cursor });
+  await channel.send({ type: 'loginQr', ...binding, loginAttemptId: 'login-1' });
   const react = (requestId: string, messageId: string) => channel.send({ type: 'reactMessage', ...binding,
     chatType: 'direct', chatId: 'u-peer', requestId, messageId, reaction: 'AMAZING' });
 
@@ -376,6 +379,7 @@ it('fences sends queued behind an in-flight send when revoke arrives on the work
   const release = transport.pauseSend();
   runWorkerLoopOnPort(channel, async () => transport, { validateLease: () => true });
   await channel.send({ type: 'init', ...binding, protocolVersion: 5, mode: 'ACTIVE_CONTROL', durableCursor: cursor });
+  await channel.send({ type: 'loginQr', ...binding, loginAttemptId: 'login-1' });
   const first = { type: 'sendText', ...binding, chatType: 'direct', chatId: 'u-peer', requestId: 'first',
     text: 'first', replyToMessageId: null };
   channel.events.length = 0;
@@ -474,7 +478,9 @@ it('keeps receiving while an admitted physical send is still in flight', async (
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 100))]);
     expect(receivedBeforeSendSettled).toBe(true);
     await vi.waitFor(() => expect(channel.events).toContainEqual({ type: 'batch', ...binding,
-      batchId: expect.any(String), cursorBefore: cursor, cursorAfter: { ...cursor, revision: '1' }, envelopes: [] }));
+      batchId: expect.any(String), cursorBefore: cursor, cursorAfter: { ...cursor, revision: '1' }, envelopes: [],
+      // The first poll of a worker is the startup sync, so its batch carries the startup flags.
+      startupSync: true, startupFinal: true }));
   } finally {
     releaseSend?.();
   }

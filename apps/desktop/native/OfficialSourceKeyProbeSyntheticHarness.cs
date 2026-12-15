@@ -75,7 +75,7 @@ internal static class OfficialSourceKeyProbeSyntheticHarness {
     int verifies = 0, reads = 0, passes = 0;
     // wal_grow: LINE appends to the live WAL and touches the database during the scan; the key must still be found.
     string dbDirectory = Path.Combine(root, "LINE", "Data", "db");
-    string walPath = Path.Combine(dbDirectory, "messages.edb-wal");
+    string walPath = Path.Combine(dbDirectory, "qw00112233445566778899aabbccdd.edb-wal");
     byte[] walOriginal = null;
     if (scenario == "wal_grow") using (FileStream wal = new FileStream(walPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
       walOriginal = new byte[wal.Length];
@@ -100,7 +100,7 @@ internal static class OfficialSourceKeyProbeSyntheticHarness {
         if (scenario == "wal_grow" && reads == 1) {
           using (FileStream wal = new FileStream(walPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
             wal.Write(new byte[] { 9, 9, 9, 9 }, 0, 4);
-          File.SetLastWriteTimeUtc(Path.Combine(dbDirectory, "messages.edb"), DateTime.UtcNow.AddSeconds(7));
+          File.SetLastWriteTimeUtc(Path.Combine(dbDirectory, "qw00112233445566778899aabbccdd.edb"), DateTime.UtcNow.AddSeconds(7));
         }
         if (scenario == "unreadable_gap" && reads == 1) return -1;
         if (scenario == "partial_gap" && reads == 1) count -= 16;

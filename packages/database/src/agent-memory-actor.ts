@@ -23,7 +23,8 @@ export async function resolveAgentMemoryActor(db: Queryable, jobId: string): Pro
   const row = (await db.query<{ account_id: string | null; chat_type: string | null; chat_id: string | null; source_type: string; free_mode: boolean; turn_id: string | null }>(
     'SELECT account_id, chat_type, chat_id, source_type, free_mode, turn_id FROM agent_jobs WHERE job_id = $1', [jobId])).rows[0];
   if (!row) return null;
-  if (row.source_type === 'line' && row.chat_type === 'direct' && !row.free_mode && row.account_id !== null && row.chat_id !== null) {
+  // A call job (an Agent account voice call) has the memory principal of its caller, as a direct-chat LINE job has.
+  if ((row.source_type === 'line' || row.source_type === 'call') && row.chat_type === 'direct' && !row.free_mode && row.account_id !== null && row.chat_id !== null) {
     return { principalId: memoryPrincipalId(row.account_id, row.chat_id), accountId: row.account_id, jobId, turnId: row.turn_id };
   }
   if (row.source_type === 'ui') {

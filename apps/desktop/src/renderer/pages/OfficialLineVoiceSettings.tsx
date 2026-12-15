@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { OFFICIAL_LINE_VOICE_LOCAL_MODELS, OFFICIAL_LINE_VOICE_OPENAI_MODELS, OFFICIAL_LINE_VOICE_ROUTES } from '@line-agent/contracts';
+import { OFFICIAL_LINE_VOICE_LOCAL_MODELS, OFFICIAL_LINE_VOICE_OPENAI_MODELS, OFFICIAL_LINE_VOICE_ROUTES, OFFICIAL_LINE_VOICE_WHISPER_BACKENDS } from '@line-agent/contracts';
 import type { IpcResult, OfficialLineVoiceDownloadDto, OfficialLineVoiceItem, OfficialLineVoiceSettingName, OfficialLineVoiceSettingsViewDto } from '@line-agent/contracts';
 import type { DesktopApi } from '../../preload/api.js';
 import type { OfficialLineCopyKey } from '../../desktop-official-line-copy.js';
@@ -22,7 +22,7 @@ const POLL_FAILURE_LIMIT = 3;
 const BYTES_PER_MB = 1024 * 1024;
 const CANCELLED_CODE = 'voice_download_cancelled';
 const ITEM_TEXT: Record<OfficialLineVoiceItem, OfficialLineCopyKey> = {
-  program: 'voiceItemProgram', small: 'voiceItemSmall', medium: 'voiceItemMedium', 'large-v3-turbo': 'voiceItemLargeV3Turbo',
+  program: 'voiceItemProgram', 'program-cuda': 'voiceItemProgramCuda', small: 'voiceItemSmall', medium: 'voiceItemMedium', 'large-v3-turbo': 'voiceItemLargeV3Turbo',
 };
 const ROUTE_TEXT = { off: 'voiceRouteOff', openai: 'voiceRouteOpenai', local: 'voiceRouteLocal' } as const satisfies Record<typeof OFFICIAL_LINE_VOICE_ROUTES[number], OfficialLineCopyKey>;
 
@@ -100,8 +100,8 @@ export function VoiceSection({ api, text }: { api: DesktopApi; text: Text }) {
       const result = expectType(await api.officialLineControlSetVoiceSetting({ name, value }), 'officialLineControlSetVoiceSetting');
       if (!mounted.current) return;
       if (result.ok) {
-        const { route, answerDelayMs, outputDevice, openaiModel, localModel, ttsVoice } = result.value;
-        setView((current) => (current ? { ...current, route, answerDelayMs, outputDevice, openaiModel, localModel, ttsVoice } : current));
+        const { route, answerDelayMs, outputDevice, openaiModel, localModel, ttsVoice, whisperBackend } = result.value;
+        setView((current) => (current ? { ...current, route, answerDelayMs, outputDevice, openaiModel, localModel, ttsVoice, whisperBackend } : current));
         setDelayInput(String(Math.round(answerDelayMs / 1000)));
       } else {
         if (result.code === 'official_line_ui_voice_output_is_capture') setMessage({ error: true, text: text('voiceOutputIsCapture') }); else fail(result);
@@ -201,6 +201,12 @@ export function VoiceSection({ api, text }: { api: DesktopApi; text: Text }) {
     return text('voiceStateAbsent');
   };
   const selectedModel = view.downloads.find((item) => item.item === view.localModel);
+  const gpuUsable = view.gpu.nvidia && view.gpu.driverOk;
+  const cuda = view.downloads.find((item) => item.item === 'program-cuda');
+  const cpuProgramPresent = view.downloads.find((item) => item.item === 'program')?.status === 'present';
+  const programReady = cpuProgramPresent || (gpuUsable && view.whisperBackend === 'gpu' && cuda?.status === 'present');
+  // The GPU program row shows only on a computer with an NVIDIA GPU and a driver for CUDA 12.4.
+  const listedDownloads = view.downloads.filter((item) => item.item !== 'program-cuda' || gpuUsable);
   const voiceNames = view.voices?.map((voice) => voice.name) ?? [];
   const ttsMissing = view.ttsVoice !== 'default' && !voiceNames.includes(view.ttsVoice);
   const controls = busy || playing;
@@ -256,7 +262,7 @@ export function VoiceSection({ api, text }: { api: DesktopApi; text: Text }) {
       <div className="olc-table-scroll">
         <table className="olc-table">
           <tbody>
-            {view.downloads.map((item) => <tr key={item.item}>
+            {listedDownloads.map((item) => <tr key={item.item}>
               <td>{text(ITEM_TEXT[item.item])}</td>
               <td className="olc-number">{text('voiceSizeMb', { arg0: String(Math.round(item.totalBytes / BYTES_PER_MB)) })}</td>
               <td>{stateOf(item)}</td>
@@ -269,12 +275,27 @@ export function VoiceSection({ api, text }: { api: DesktopApi; text: Text }) {
           </tbody>
         </table>
       </div>
+      {view.gpu.nvidia && <div className="olc-voice-part">
+        <p className="muted">{text('voiceGpuFound', { arg0: view.gpu.name ?? 'NVIDIA', arg1: view.gpu.driver ?? '' })}</p>
+        {!view.gpu.driverOk && <p className="muted">{text('voiceGpuDriverOld')}</p>}
+        {gpuUsable && <>
+          <div role="radiogroup" aria-label={text('voiceWhisperBackend')} className="olc-radio-row">
+            <span>{text('voiceWhisperBackend')}</span>
+            {OFFICIAL_LINE_VOICE_WHISPER_BACKENDS.map((backend) => <label key={backend} className="olc-check">
+              <input type="radio" name="olc-voice-backend" value={backend} checked={view.whisperBackend === backend} disabled={controls}
+                onChange={() => { if (view.whisperBackend !== backend) void setSetting('whisperBackend', backend); }} />
+              <span>{text(backend === 'gpu' ? 'voiceBackendGpu' : 'voiceBackendCpu')}</span>
+            </label>)}
+          </div>
+          {cuda?.status !== 'present' && <p className="muted">{text('voiceGpuDownloadHint', { arg0: String(Math.round((cuda?.totalBytes ?? 0) / BYTES_PER_MB)) })}</p>}
+        </>}
+      </div>}
       <label className="field olc-field">{text('voiceLocalModel')}
         <select value={view.localModel} disabled={controls} onChange={(event) => { void setSetting('localModel', event.target.value); }}>
           {OFFICIAL_LINE_VOICE_LOCAL_MODELS.map((model) => <option key={model} value={model}>{model}</option>)}
         </select>
       </label>
-      {(selectedModel?.status !== 'present' || view.downloads.find((item) => item.item === 'program')?.status !== 'present')
+      {(selectedModel?.status !== 'present' || !programReady)
         && <div className="error-banner" role="alert">{text('voiceLocalModelMissing')}</div>}
       <div className="olc-top-row">
         <label className="field olc-field">{text('voiceTtsVoice')}

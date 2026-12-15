@@ -26,7 +26,7 @@ import {
 
 import { toAccountRefs } from './account-ref.js';
 
-export type AgentScheduleErrorCode = 'SCHEDULE_NOT_FOUND' | 'SCHEDULE_LIMIT' | 'SCHEDULE_RESIDENT_LIMIT' | 'SCHEDULE_NO_FUTURE_TIME' | 'SCHEDULE_INVALID' | 'SCHEDULE_INVALID_TARGET';
+export type AgentScheduleErrorCode = 'SCHEDULE_NOT_FOUND' | 'SCHEDULE_LIMIT' | 'SCHEDULE_RESIDENT_LIMIT' | 'SCHEDULE_NO_FUTURE_TIME' | 'SCHEDULE_INVALID' | 'SCHEDULE_INVALID_TARGET' | 'SCHEDULE_RUN_ACTIVE' | 'SCHEDULE_AGENT_NOT_LOGGED_IN';
 
 /** Message of an external update or delete that names a schedule created in the app. */
 const APP_SCHEDULE_MESSAGE = 'This schedule was created in the app. The external client can change only the schedules it created.';
@@ -375,11 +375,13 @@ export class AgentScheduleRepository {
    * time always moves past max(scheduled_for, now): missed slots are never caught up. Only the `submitting` claims are returned;
    * the caller submits them after this transaction commits.
    */
-  async claimDue(now: Date, graceMs: number = AGENT_SCHEDULE_CLAIM_GRACE_MS): Promise<AgentScheduleClaimResult> {
+  async claimDue(now: Date, graceMs: number = AGENT_SCHEDULE_CLAIM_GRACE_MS, filter: { excludeTaskTypes?: readonly string[] } = {}): Promise<AgentScheduleClaimResult> {
     return this.transaction(async (client) => {
+      // A schedule whose task type is excluded is not claimed: its next_fire_at stays due and the next claim takes it.
       const due = await client.query<ScheduleRow>(
         `SELECT ${COLUMNS} FROM agent_schedules WHERE enabled AND next_fire_at IS NOT NULL AND next_fire_at <= $1
-         ORDER BY next_fire_at ASC, schedule_id ASC LIMIT ${CLAIM_BATCH} FOR UPDATE SKIP LOCKED`, [now]);
+           AND NOT (COALESCE(task->>'type', '') = ANY($2::text[]))
+         ORDER BY next_fire_at ASC, schedule_id ASC LIMIT ${CLAIM_BATCH} FOR UPDATE SKIP LOCKED`, [now, [...(filter.excludeTaskTypes ?? [])]]);
       const claims: AgentScheduleClaim[] = [];
       let changed = false;
       for (const row of due.rows) {
@@ -416,6 +418,37 @@ export class AgentScheduleRepository {
         }
       }
       return { claims, changed };
+    });
+  }
+
+  /**
+   * Claims one run of a schedule now (the run-now button). It records one `submitting` run with scheduled_for = now and returns the claim
+   * that a due run returns. It does not change next_fire_at, next_nominal_at or the cadence. Throws SCHEDULE_NOT_FOUND, SCHEDULE_RUN_ACTIVE
+   * (a job of the schedule is queued or running, or a run is submitting) and SCHEDULE_AGENT_NOT_LOGGED_IN (a program task while `agentLoggedIn` is false).
+   */
+  async claimNow(scheduleId: string, now: Date, agentLoggedIn = true, systemSendTaskTypes: readonly string[] = []): Promise<AgentScheduleClaim> {
+    return this.transaction(async (client) => {
+      const row = (await client.query<ScheduleRow>(`SELECT ${COLUMNS} FROM agent_schedules WHERE schedule_id = $1 FOR UPDATE`, [scheduleId])).rows[0];
+      if (!row) throw new AgentScheduleError('SCHEDULE_NOT_FOUND', 'Schedule not found.');
+      if (!agentLoggedIn && systemSendTaskTypes.includes(row.task.type)) {
+        throw new AgentScheduleError('SCHEDULE_AGENT_NOT_LOGGED_IN', 'The Agent account is not logged in.');
+      }
+      const busy = await client.query(
+        `SELECT 1 FROM agent_jobs WHERE source_type IN ('schedule', 'ui') AND status IN ('queued', 'running') AND starts_with(source_request_id, $1)
+         UNION ALL SELECT 1 FROM agent_schedule_runs WHERE schedule_id = $2 AND outcome = 'submitting' LIMIT 1`,
+        [`${AGENT_SCHEDULE_REQUEST_PREFIX}${scheduleId}:`, scheduleId]);
+      if ((busy.rowCount ?? 0) > 0) throw new AgentScheduleError('SCHEDULE_RUN_ACTIVE', 'A run of this schedule is active.');
+      const inserted = await client.query<{ run_id: string }>(
+        `INSERT INTO agent_schedule_runs (schedule_id, scheduled_for, outcome) VALUES ($1, $2, 'submitting')
+         ON CONFLICT (schedule_id, scheduled_for) DO NOTHING RETURNING run_id`, [scheduleId, now]);
+      const runId = inserted.rows[0]?.run_id;
+      if (!runId) throw new AgentScheduleError('SCHEDULE_RUN_ACTIVE', 'A run of this schedule is active.');
+      const previous = await client.query<{ previous: Date | null }>(
+        `SELECT max(scheduled_for) AS previous FROM agent_schedule_runs WHERE schedule_id = $1 AND ${countedOutcomesSql('$3::text')} AND scheduled_for < $2`,
+        [scheduleId, now, row.task.type]);
+      return { runId, scheduleId, scheduledFor: now, title: row.title, prompt: row.prompt, provider: row.provider,
+        recurrence: row.recurrence, timezone: row.timezone, targets: row.targets, task: row.task, window: row.task_window, delivery: row.delivery,
+        externalAccountScope: row.external_account_scope, previousSubmittedFor: previous.rows[0]?.previous ?? null };
     });
   }
 

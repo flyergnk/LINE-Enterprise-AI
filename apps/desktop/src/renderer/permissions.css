@@ -19,6 +19,9 @@
 .wl-add-user-list code { font-size: 12px; word-break: break-all; }
 .wl-add-scope { display: flex; flex-wrap: wrap; gap: 8px 20px; }
 .wl-add-dialog select, .wl-add-dialog input:not([type="radio"]) { width: 100%; }
+.modal.wl-add-dialog, .modal.wl-add-dialog form { text-align: left; }
+.modal.wl-add-dialog fieldset > label, .modal.wl-add-dialog .wl-add-user-list label { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; text-align: left; }
+.modal.wl-add-dialog legend, .modal.wl-add-dialog p { text-align: left; }
 .perm-scope-field { display: inline-flex; align-items: center; gap: 8px; margin: 0; white-space: nowrap; }
 .perm-whitelist-card label.perm-scope-field, .perm-whitelist-embedded label.perm-scope-field { display: flex; align-items: center; margin: 0; }
 .perm-scope-field select { min-width: 180px; max-width: min(360px, 55vw); }
@@ -78,6 +81,9 @@
 .olc-stop { display: grid; gap: 2px; margin-left: auto; }
 .olc-stop-on { color: var(--danger); }
 .olc-check { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 0; }
+.olc-call-head { display: grid; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
+.olc-call-switch { display: grid; gap: 2px; }
+.olc-call-head label.field.olc-field { margin-bottom: 0; max-width: 320px; }
 .olc-voice { display: grid; gap: 12px; margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--border); }
 .olc-voice h4, .olc-voice h5 { margin: 0; }
 .olc-voice-part { display: grid; gap: 12px; }

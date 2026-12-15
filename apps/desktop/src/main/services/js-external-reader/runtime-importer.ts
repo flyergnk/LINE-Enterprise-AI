@@ -176,9 +176,9 @@ export async function createJsOfficialSnapshotImporter(input: Readonly<{
 async function queryProcessLiveness(pid: number): Promise<ProcessLiveness> {
   if (!Number.isSafeInteger(pid) || pid < 1 || pid > 0xffffffff) return { kind: 'unknown' };
   const script = `$ErrorActionPreference='Stop'; try { ` +
-    `$p=Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction Stop; ` +
+    `$p=Get-Process -Id ${pid} -ErrorAction SilentlyContinue; ` +
     `if($null -eq $p){ [Console]::Out.WriteLine('absent'); exit 0 }; ` +
-    `$started=$p.CreationDate.ToUniversalTime().ToFileTimeUtc().ToString(); ` +
+    `$started=$p.StartTime.ToUniversalTime().ToFileTimeUtc().ToString(); ` +
     `if($started -notmatch '^\\d{15,20}$'){ exit 4 }; ` +
     `[Console]::Out.WriteLine('present|'+$started); exit 0 ` +
     `} catch { exit 5 }`;
@@ -196,10 +196,9 @@ async function queryProcessLiveness(pid: number): Promise<ProcessLiveness> {
 async function inspectProcess(pid: number, limits: Readonly<{ timeoutMs?: number; onTimeout?: () => void }> = {}): Promise<OwnerProcessIdentity | null> {
   if (!Number.isSafeInteger(pid) || pid < 1 || pid > 0xffffffff) return null;
   const script = `$ErrorActionPreference='Stop'; $p=Get-Process -Id ${pid} -ErrorAction Stop; ` +
-    `$c=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; ` +
-    `if(!$c -or !$c.ExecutablePath){exit 3}; ` +
+    `if(!$p.Path){exit 3}; ` +
     `[Console]::Out.WriteLine($p.StartTime.ToUniversalTime().ToFileTimeUtc().ToString()); ` +
-    `[Console]::Out.WriteLine($c.ExecutablePath)`;
+    `[Console]::Out.WriteLine($p.Path)`;
   try {
     const result = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
       windowsHide: true, timeout: limits.timeoutMs ?? PROCESS_IDENTITY_TIMEOUT_MS, maxBuffer: 4096,

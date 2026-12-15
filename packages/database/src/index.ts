@@ -33,6 +33,7 @@ export * from './contact-relation.js';
 export * from './audit-repository.js';
 export * from './mcp-token-repository.js';
 export * from './agent-permissions.js';
+export * from './agent-call-job-repository.js';
 export * from './chat-notes-repository.js';
 export * from './todo-repository.js';
 export * from './conversation-reply-items-repository.js';

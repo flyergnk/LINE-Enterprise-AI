@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AgentTaskRepository, ChatNotesRepository, ConversationReplyItemsRepository, ConversationRepository, ScheduleForwardRepository, TodoRepository } from '@line-agent/database';
+import { AgentCallJobRepository, AgentTaskRepository, ChatNotesRepository, ConversationReplyItemsRepository, ConversationRepository, ScheduleForwardRepository, TodoRepository } from '@line-agent/database';
 import { isScheduleRequest, handleScheduleRequest } from './facade/ipc-dispatch/schedules.js';
 import { isAcpBotRequest, handleAcpBotRequest } from './facade/ipc-dispatch/acp-bots.js';
 import { isCommunityGrantRequest, handleCommunityGrantRequest } from './facade/ipc-dispatch/community-grants.js';
@@ -71,13 +71,13 @@ import { TodoCommandService } from './services/todo-command.js';
 import { CodexAssistService } from './services/codex-assist-service.js';
 import { createReplyContextResolver, createSteerAttachmentPreparer } from './services/agent-reply-context.js';
 import { readGlobalPersona, resolveEffectivePersona } from './services/agent-persona.js';
-import { OpenAiVoiceKey, VoiceDownloads, type VoiceSettingName } from './services/official-line-call-voice/index.js';
+import { detectNvidiaGpu, OpenAiVoiceKey, VoiceDownloads, type VoiceSettingName } from './services/official-line-call-voice/index.js';
 import { defaultProjectPathPolicy } from './services/project-folder-path.js';
 import { ProjectFolderService } from './services/project-folder-service.js';
 import { ExtensionCommandService } from './services/extension-command.js';
 import { createScheduleMessageReader } from './services/agent-schedule-reader.js';
 import { createAgentScheduleTargetResolver } from './services/agent-schedule-targets.js';
-import { composeSummaryGuide, loadLinejsMcpSkill, loadLinejsSummarySkill, readChatSummaryRule, resetLinejsSummarySkill, saveLinejsSummarySkill } from './services/mcp-skill.js';
+import { composeSummaryGuide, formatIdentityBlock, loadLinejsMcpSkill, loadLinejsSummarySkill, readChatSummaryRule, resetLinejsSummarySkill, saveLinejsSummarySkill } from './services/mcp-skill.js';
 import { AgentJobEnvironmentService } from './services/agent-job-environment.js';
 import { mapNetworkDrivePaths } from './services/network-drive-path.js';
 import { AgentExtensionsService, BackendSecretCodec } from './services/agent-extensions-service.js';
@@ -129,7 +129,10 @@ import { DEFAULT_RATE_LIMIT, DEFAULT_SEND_FILE_CHECK_CONFIG, SlidingWindowRateLi
   createSendRecheck, createUiaLock, deleteMessage, findChat, playVoiceTest, sendItems, settingChangeCode, type ApprovalBroker, type DeleteMessageDeps, type DeleteMessageRequest, type FindChatDeps,
   type FindChatRequest, type OfficialLineUiService, type SendItemsDeps, type SendItemsRequest } from './services/official-line-control/index.js';
 import { isOfficialLineControlRequest, handleOfficialLineControlRequest } from './facade/ipc-dispatch/official-line-control.js';
+import { isAgentLineCallRequest, handleAgentLineCallRequest } from './facade/ipc-dispatch/agent-line-call.js';
 import { CALL_CONFIG, createMediaClient } from './services/official-line-call/index.js';
+import { createAgentLineCallWiring, type AgentLineCallWiring } from './agent-line-call-wiring.js';
+import { createAgentCallJobProvider, type AgentCallGateway } from './services/agent-line-call/index.js';
 import { callFailureDetail, createOfficialLineCallWiring, resolveOfficialLineMediaResourceRoot, type OfficialLineCallWiring } from './official-line-call-wiring.js';
 import { createChatWindowFinder, createDeleteAction, createEnvironmentChecker, createFileDialogSender, createImagePaster, createLineWindowReader, createResultChecker, createSendAction,
   createStateChecker, createUiaClient, type LineWindowRect } from './services/official-line-uia/index.js';
@@ -169,7 +172,7 @@ import { createOwnAvatarRefresher } from './facade/own-avatar/index.js';
 import { createPeriodicWork, createTodoPurge } from './facade/periodic-work/index.js';
 import { runCleanupInOrder, StartupCleanup } from './startup-cleanup.js';
 import type { DirectMonitorPage, ImportCatalogPage, ImportCursor, ImportDirectoryPage, ImportProgress, ImportRow } from './services/js-external-reader/protocol.js';
-import { classifyExternalMonitorFailure, ExternalMonitorDiagnosticFailure, externalMonitorBootstrapReason, externalMonitorFailureDetail, recordExternalMonitorDiagnostic as persistExternalMonitorDiagnostic, type ExternalMonitorDiagnosticProducer, type ExternalMonitorFailureDetail, type ExternalMonitorFailurePhase } from './services/external-monitor-diagnostics.js';
+import { classifyExternalMonitorFailure, ExternalMonitorDiagnosticFailure, externalMonitorAuditDetail, externalMonitorBootstrapReason, externalMonitorFailureDetail, recordExternalMonitorDiagnostic as persistExternalMonitorDiagnostic, type ExternalMonitorDiagnosticProducer, type ExternalMonitorFailureDetail, type ExternalMonitorFailurePhase } from './services/external-monitor-diagnostics.js';
 import { linePrompt, systemPrefixed } from './services/line-prompts.js';
 import { createLineWatchdog } from './services/line-watchdog.js';
 import { createReconnectSequence, type ReconnectSequence } from './services/reconnect-sequence.js';
@@ -228,6 +231,10 @@ export interface IntegratedWorkerGateway {
   onSendOutcome?(listener: (report: { accountId: string; workerInstanceId: string; outcome: 'unknown' | 'definite' }) => void): (() => void) | void;
   /** All tries of the reconnect sequence failed: the gateway refused an automatic restart of this account. */
   onRestartExhausted?(listener: (accountId: string) => void): (() => void) | void;
+  /** Agent account call (docs/architecture/agent-line-call.md): the worker events of calls, and the answer and hang up commands. */
+  onCallEvent?: AgentCallGateway['onCallEvent'];
+  answerCall?: AgentCallGateway['answerCall'];
+  hangUpCall?: AgentCallGateway['hangUpCall'];
   /** Kill the worker of this binding so the automatic restart replaces it. False when the binding is not the current child. */
   requestRestart?(binding: WorkerBinding): boolean;
   health?(): Promise<ComponentHealth> | ComponentHealth;
@@ -369,6 +376,8 @@ export interface ConnectedFacadeOptions {
   /** Shows the desktop notification of a new pending approval (no message text) and brings the app window to the official LINE settings tab on a click. */
   notifyOfficialLinePending?: () => void;
   mcpLocalClientPackaged?: boolean;
+  /** The `process-entry.js` of the line worker. The Agent account call loads the Opus codec from its folder. Absent: the Agent account call never starts. */
+  lineWorkerEntry?: string;
   /**
    * Present: the Claude Desktop entry starts the bridge copy in `root`, and the app corrects a managed entry after the MCP server listens.
    * Absent (tests): the entry starts the bridge in place and nothing is corrected at the start.
@@ -607,11 +616,14 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
    */
   async function recordExternalMonitorDiagnostic(errorCode: string | undefined,
     ...args: Parameters<typeof persistExternalMonitorDiagnostic>): Promise<void> {
+    // Every external-monitor audit row carries the safe error code and the whitelisted reader code (for example
+    // candidate_missing) when they exist: `code:<errorCode>` and `reader:<readerCode>`, joined by a dot.
+    const auditDetail = externalMonitorAuditDetail(errorCode, args[3]);
     const correlationId = options.audit?.failure({ operation: 'external_monitor', stage: args[4] ?? (args[1] === 'startup' ? 'bootstrap' : 'execute'),
       reason: args[2], category: args[2] === 'external_monitor_database_failed' ? 'persistence_failed'
         : args[2] === 'external_monitor_authority_stale' || args[2] === 'external_monitor_source_changed' ? 'stale_binding' : 'unknown',
       recovery: 'check_configuration',
-      ...(errorCode && DIAGNOSTIC_DETAIL_PATTERN.test(`code:${errorCode}`) ? { detail: `code:${errorCode}` } : {}) });
+      ...(auditDetail && DIAGNOSTIC_DETAIL_PATTERN.test(auditDetail) ? { detail: auditDetail } : {}) });
     await persistExternalMonitorDiagnostic(args[0], args[1], args[2], args[3], args[4], args[5],
       () => { options.audit?.failure(diagnosticFailure('external_monitor', 'write')); }, correlationId);
   }
@@ -1220,6 +1232,8 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
   const externalSessionService = new ExternalSessionService({ sessions: externalSessionRepository, messages });
   const agentLineSend = new AgentLineSendService({ messages, canWriteLine, attachmentRoot: options.attachmentRoot,
     sessions: externalSessionRepository,
+    // A system send (schedule, notice, forward) waits for the worker login after an app start: the same live-login rule as the MCP tools.
+    isLoggedIn: async (accountId) => await getMcpLiveLoginBinding(accountId) !== null,
     redactText: redactLineText,
     workspacePath: async () => workspace.current().catch(() => null),
     projectFolders: (jobId) => agentJobEnvironment.readableProjectFolders(jobId),
@@ -1249,6 +1263,8 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     },
     submit: (input) => agentService.submitScheduled(input),
     sendSystemText: (input) => agentLineSend.sendSystemText({ runId: input.runId, target: input.target, text: input.text }),
+    // System-send schedules are claimed only while the Agent account is logged in (no account = claimed; the send reports it).
+    agentAccountLoggedIn: async () => { const accountId = await messages.findAgentSendAccount(); return accountId === null || await getMcpLiveLoginBinding(accountId) !== null; },
     locale: options.locale ?? 'en',
     // new_messages reads: Main calls the MCP tool itself with the schedule principal (internal:schedule). mcpService is built right after this service.
     readMessages: createScheduleMessageReader((tool, context) => mcpService.callInternalTool(tool, context ?? { sourceType: 'schedule', accountScope: null }),
@@ -1298,6 +1314,10 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
   // The settings page service of the official LINE control (renderer IPC only). Null without the module: the tab is then hidden.
   let officialLineUiService: OfficialLineUiService | null = null;
   let officialLineCallWiring: OfficialLineCallWiring | null = null;
+  // Agent account call (linejs): off until the setting `agent_line_call_enabled` is true.
+  let agentLineCallWiring: AgentLineCallWiring | null = null;
+  // The settings page of the Agent account call reads and writes through this repository; the switch applies through the wiring.
+  const agentLineCallSettingsRepository = new OfficialLineCallRepository(options.pool);
   const officialLineControl = options.mcpLocalClientAppPath ? (() => {
     const resourceRoot = resolveOfficialLineUiaResourceRoot(options.mcpLocalClientAppPath, options.mcpLocalClientPackaged === true);
     const uiaClient = createUiaClient({ resourceRoot, timeoutMs: OFFICIAL_LINE_UIA_CONFIG.requestTimeoutMs });
@@ -1340,6 +1360,56 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
       },
     });
     currentCallWiring = officialLineCallWiring;
+    // Agent account call: the worker gateway answers and hangs up through the private call port; the codec loads from the worker folder.
+    if (options.lineWorkerEntry && options.workers.onCallEvent && options.workers.answerCall && options.workers.hangUpCall) {
+      const workers = options.workers;
+      const onCallEvent = options.workers.onCallEvent.bind(workers);
+      const answerCall = options.workers.answerCall.bind(workers);
+      const hangUpCall = options.workers.hangUpCall.bind(workers);
+      agentLineCallWiring = createAgentLineCallWiring({
+        pool: options.pool, gateway: { onCallEvent, answerCall, hangUpCall }, workerEntry: options.lineWorkerEntry,
+        mediaResourceRoot: resolveOfficialLineMediaResourceRoot(options.mcpLocalClientAppPath, options.mcpLocalClientPackaged === true),
+        isAgentAccount: async (accountId) => (await accounts.resolveCapabilities(accountId))?.productRole === 'AGENT',
+        isAccountVerified: async (accountId) => (await getMcpLiveLoginBinding(accountId)) !== null,
+        isClosing: () => runtime.isClosing(),
+        ...(voiceKey && voiceDownloads ? { voice: {
+          key: voiceKey,
+          downloads: voiceDownloads,
+          persona: async () => (await readGlobalPersona(settings)).description,
+          agent: {
+            runner: options.agent,
+            provider: () => resolveDefaultProvider(settings),
+            account: async () => quotaAccount('claude'),
+            workspacePath: async () => { const dir = path.join(await workspace.current(), 'call-voice'); await mkdir(dir, { recursive: true }); return dir; },
+            // The call job: the permissions and the tools of the call are those of a text chat of the caller (the same whitelist, the same tools).
+            job: createAgentCallJobProvider({
+              jobs: new AgentCallJobRepository(options.pool),
+              environment: agentJobEnvironment,
+              launcher: () => internalMcpLauncher,
+              workspacePath: async () => { const dir = path.join(await workspace.current(), 'call-voice'); await mkdir(dir, { recursive: true }); return dir; },
+              identityBlock: async ({ accountId, chatId, jobId }) => formatIdentityBlock(await agents.describeJobIdentity({
+                sourceType: 'line', accountId, chatType: 'direct', chatId, jobId }), { asker: false }),
+              onFailure: (slug, error) => {
+                const detail = callFailureDetail(slug, error === undefined ? undefined : diagnosticFailure('mcp', 'execute', error).detail, DIAGNOSTIC_DETAIL_PATTERN);
+                options.audit?.failure({ ...diagnosticFailure('mcp', 'execute'), ...(detail ? { detail } : {}) });
+              },
+            }),
+          },
+        } } : {}),
+        onFailure: (slug, error) => {
+          const detail = callFailureDetail(slug, error === undefined ? undefined : diagnosticFailure('mcp', 'execute', error).detail, DIAGNOSTIC_DETAIL_PATTERN);
+          options.audit?.failure({ ...diagnosticFailure('mcp', 'execute'), ...(detail ? { detail } : {}) });
+        },
+        // One observed row for each stage of an incoming call. The detail is `agent_call:<stage>:<code>[:<info>]`; the call id is the request id.
+        onTrace: (entry) => {
+          const full = `agent_call:${entry.stage}:${entry.code}${entry.info ? `:${entry.info}` : ''}`;
+          const detail = DIAGNOSTIC_DETAIL_PATTERN.test(full) ? full : `agent_call:${entry.stage}:${entry.code}`;
+          options.audit?.observed('agent_call', { initiator: entry.stage.startsWith('worker_') ? 'worker' : 'system', accountId: entry.accountId,
+            ...(entry.callId ? { requestId: entry.callId } : {}),
+            diagnostic: { operation: 'mcp', stage: 'dispatch', category: 'unknown', recovery: 'none', detail: DIAGNOSTIC_DETAIL_PATTERN.test(detail) ? detail : 'agent_call:invalid' } });
+        },
+      });
+    }
     // One limiter for the whole module: a find call and a send call count against the same window.
     const rateLimiter = new SlidingWindowRateLimiter(DEFAULT_RATE_LIMIT);
     const expectationConfig = { ...OFFICIAL_LINE_UIA_CONFIG.expectation, verifyItemCount: OFFICIAL_LINE_UIA_CONFIG.chatWindow.verifyItemCount };
@@ -1471,6 +1541,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
           settings: { getVoiceSettings: () => calls.getVoiceSettings(),
             setVoiceSetting: (name: VoiceSettingName, value: string | number) => calls.setVoiceSetting(name, value as never) },
           key: voiceKey, downloads: voiceDownloads,
+          gpu: () => detectNvidiaGpu(),
           listVoices: () => media().listVoicesResult(),
           playText: (voice: string, deviceId: string) => playVoiceTest(media(), voice, deviceId, OFFICIAL_LINE_VOICE_TEST_TEXT),
           onVoiceChanged: () => { officialLineCallWiring?.verifyVoiceModel(); },
@@ -1494,6 +1565,8 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     ...(officialLineControl ? { officialLineControl } : {}),
     // The call service exists only while the call feature is on; the MCP layer reads this property for each list and each call.
     get officialLineCall() { return officialLineCallWiring?.tools; },
+    // The Agent account call service exists only while `agent_line_call_enabled` is on.
+    get lineCall() { return agentLineCallWiring?.tools; },
     agentMemory: { checkpoint: (jobId) => checkpoint.request(jobId), duplicateThreshold: memoryDuplicateThreshold, vectorMinMargin: memoryVectorMinMargin, ...(memoryEmbedder ? { embedder: memoryEmbedder } : {}) }, schedules: agentSchedules, tasks: new AgentTaskRepository(options.pool), chatFolders: attachmentStorageService,
     ...(codexAssist ? { codexAssist } : {}),
     ...(options.trashItem ? { deleteFiles: { writableFolders: (jobId: string) => agentJobEnvironment.writableFolders(jobId), trash: options.trashItem } } : {}),
@@ -1522,6 +1595,28 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     workers: { start: (jobId, title, task) => agentWorkerService.start(jobId, title, task), list: (chat) => agentWorkerService.list(chat),
       stop: (chat, workerId) => agentWorkerService.stop(chat, workerId) },
     onDiagnostic: (diagnostic, identity) => options.audit?.failure(diagnostic, identity),
+    // A lock timeout after the retries is an expected busy result: one observed row (not runtime_error) with the call label.
+    onBusy: (label, identity) => options.audit?.observed('mcp_busy', { initiator: 'system', ...(identity?.correlationId ? { correlationId: identity.correlationId } : {}),
+      ...(identity?.accountId ? { accountId: identity.accountId } : {}), ...(identity?.jobId ? { jobId: identity.jobId } : {}),
+      diagnostic: { operation: 'mcp', stage: 'execute', category: 'timeout', recovery: 'retry', detail: `busy:${label}` } }),
+    // A cancel after a tool body with a possible effect started: one observed row (outcome unknown, not runtime_error). At most 20 rows a minute;
+    // the first row of the next minute carries the number of skipped rows.
+    onCancelledAfterEffect: (() => {
+      let windowStart = 0; let written = 0; let skipped = 0;
+      return (label: string, identity?: import('@line-agent/contracts').DiagnosticIdentity) => {
+        const now = Date.now();
+        if (now - windowStart >= 60_000) { windowStart = now; written = 0; }
+        if (written >= 20) { skipped += 1; return; }
+        written += 1;
+        const base = `code:MCP_REQUEST_CANCELLED:in:${label}`;
+        const withSkipped = skipped > 0 ? `${base}:skipped:${skipped}` : base;
+        const detail = DIAGNOSTIC_DETAIL_PATTERN.test(withSkipped) ? withSkipped : 'code:MCP_REQUEST_CANCELLED';
+        skipped = 0;
+        options.audit?.observed('mcp_cancelled', { initiator: 'system', ...(identity?.correlationId ? { correlationId: identity.correlationId } : {}),
+          ...(identity?.accountId ? { accountId: identity.accountId } : {}), ...(identity?.jobId ? { jobId: identity.jobId } : {}),
+          diagnostic: { operation: 'mcp', stage: 'execute', category: 'cancelled', recovery: 'inspect_outcome', outcome: 'unknown', detail } });
+      };
+    })(),
     ...(chatResourceStore ? { chatResources: createMcpChatResourceArchiveReader(chatResources, diagnostics ? (record) => diagnostics.record(record) : undefined) } : {}),
     getLiveLoginBinding: getMcpLiveLoginBinding,
     onInternalObservation: (jobId, observation) => agentService?.noteMcpObservation(jobId, observation),
@@ -1541,9 +1636,11 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
       // The voice downloads that the settings page started stop first (the download folder is not used after the quit).
       officialLineUiService?.stopVoice();
       await callWiring.shutdown();
+      await agentLineCallWiring?.shutdown();
     });
     startupCleanup.add(stopOfficialLineCall);
     void callWiring.initialize();
+    void agentLineCallWiring?.initialize();
   }
   mcpHttpServer = new McpHttpServer(mcpService, { unref: true,
     onDiagnostic: () => options.audit?.failure(diagnosticFailure('mcp', 'response')),
@@ -2965,6 +3062,9 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
       if (isAcpBotRequest(request)) return await handleAcpBotRequest(request, { acpBots, failure });
       if (isCommunityGrantRequest(request)) return await handleCommunityGrantRequest(request, { communityGrants, failure });
       if (isOfficialLineControlRequest(request)) return await handleOfficialLineControlRequest(request, { service: () => officialLineUiService, failure });
+      if (isAgentLineCallRequest(request)) return await handleAgentLineCallRequest(request, {
+        calls: agentLineCallSettingsRepository, accounts, failure, wiring: () => agentLineCallWiring,
+      });
       return failure(requestId, 'UNSUPPORTED_REQUEST', '此操作尚未支援。');
     } catch (error) { return mapDispatchError(error, { requestId, requestType: request.type, signal, audit: options.audit, failure }); }
   }
@@ -3039,6 +3139,8 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
       stopTodoPurge();
       clearMonitorRetry();
       manualMediaAdmission.shutdown();
+      // Before the schedule runner stops: it must not wait for a login wait of a system send (up to 120 s) inside the lifecycle timeout.
+      agentLineSend.beginStop();
       return shutdownPromise ??= (async () => {
         const errors: unknown[] = [];
         // First: the embedder ends, so no save or search of a memory waits for it while AgentService stops.

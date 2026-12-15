@@ -371,6 +371,13 @@ export type DesktopApi = {
   officialLineControlRemoveVoiceDownload?(item: OfficialLineVoiceItem): Promise<IpcResult>;
   officialLineControlPlayVoiceTest?(): Promise<IpcResult>;
   officialLineControlListenVoice?(): Promise<IpcResult>;
+  /**
+   * Agent account call settings (renderer only). Each resolves to the settings that Main read after the write, or an error result with a real code.
+   * The answer rule is the permission `call.answer` of the Agent permission whitelist.
+   */
+  agentLineCallGetSettings?(accountId: string): Promise<IpcResult>;
+  agentLineCallSetEnabled?(accountId: string, enabled: boolean): Promise<IpcResult>;
+  agentLineCallSetGreeting?(accountId: string, greeting: string): Promise<IpcResult>;
   setAgentMcpServerChats(serverId: string, chats: AgentMcpServerChat[]): Promise<IpcResult>;
   /** The 「登入」 button of an `oauth` MCP server. Resolves to `{ type: 'loginAgentMcpServer', login }` when the browser flow ends (up to 5 minutes), or an error result. */
   loginAgentMcpServer(serverId: string): Promise<IpcResult>;
@@ -382,6 +389,8 @@ export type DesktopApi = {
   updateAgentSchedule(scheduleId: string, patch: AgentScheduleUpdatePatch): Promise<IpcResult>;
   /** Resolves to `{ type: 'deleteAgentSchedule' }` or an error result (`SCHEDULE_NOT_FOUND`). */
   deleteAgentSchedule(scheduleId: string): Promise<IpcResult>;
+  /** Runs a schedule now through the path of a due run. Resolves to `{ type: 'agentScheduleRunNow', runId }` or an error result (`SCHEDULE_NOT_FOUND`, `SCHEDULE_RUN_ACTIVE`, `SCHEDULE_AGENT_NOT_LOGGED_IN`). */
+  agentScheduleRunNow?(scheduleId: string): Promise<IpcResult>;
   listAgentScheduleRuns(scheduleId: string, limit?: number): Promise<AgentScheduleRun[]>;
   /** Chats a schedule can use. read (default): any chat the Agent can read, communities included; delivery: the Agent account's direct, group and room chats. */
   listAgentScheduleTargets(query?: string, limit?: number, purpose?: 'read' | 'delivery'): Promise<AgentScheduleTargetOption[]>;
@@ -725,6 +734,9 @@ export function createDesktopApi(transport: Transport): DesktopApi {
     officialLineControlRemoveVoiceDownload: (item) => request({ type: 'officialLineControlRemoveVoiceDownload', item }),
     officialLineControlPlayVoiceTest: () => request({ type: 'officialLineControlPlayVoiceTest' }),
     officialLineControlListenVoice: () => request({ type: 'officialLineControlListenVoice' }),
+    agentLineCallGetSettings: (accountId) => request({ type: 'agentLineCallGetSettings', accountId }),
+    agentLineCallSetEnabled: (accountId, enabled) => request({ type: 'agentLineCallSetEnabled', accountId, enabled }),
+    agentLineCallSetGreeting: (accountId, greeting) => request({ type: 'agentLineCallSetGreeting', accountId, greeting }),
     acpBotList: () => request({ type: 'acpBotList' }),
     acpBotSave: (bot) => request({ type: 'acpBotSave', bot }),
     acpBotDelete: (botId) => request({ type: 'acpBotDelete', botId }),
@@ -743,6 +755,7 @@ export function createDesktopApi(transport: Transport): DesktopApi {
     createAgentSchedule: (schedule) => request({ type: 'createAgentSchedule', schedule }),
     updateAgentSchedule: (scheduleId, patch) => request({ type: 'updateAgentSchedule', scheduleId, patch }),
     deleteAgentSchedule: (scheduleId) => request({ type: 'deleteAgentSchedule', scheduleId }),
+    agentScheduleRunNow: (scheduleId) => request({ type: 'agentScheduleRunNow', scheduleId }),
     async listAgentScheduleTargets(query, limit = 20, purpose = 'read') {
       const result = await request({ type: 'listAgentScheduleTargets', ...(query ? { query } : {}), limit, purpose });
       if (result.type !== 'listAgentScheduleTargets') throw new Error(result.type === 'error' ? result.message : 'Unexpected schedule targets response');

@@ -4,7 +4,7 @@ import {
   type McpToolInputUnion,
   type McpToolOutputUnion,
 } from '@line-agent/contracts';
-import { McpDomainError } from '@line-agent/database';
+import { McpDomainError, mcpRequestCancelled } from '@line-agent/database';
 import type { McpServiceOptions } from '../options.js';
 import { isPlainObject } from './shared.js';
 
@@ -86,7 +86,7 @@ export async function readChatResource(
     });
     output = McpToolOutputUnionSchema.parse({ toolName: tool.name, ...key, album, photos, savedAt: safeArchiveTimestamp(result.savedAt) });
   }
-  if (signal?.aborted) throw signal.reason ?? new Error('MCP request cancelled.');
+  if (signal?.aborted) throw signal.reason ?? mcpRequestCancelled();
   if (Buffer.byteLength(JSON.stringify(output), 'utf8') > MAX_CHAT_RESOURCE_RESPONSE_BYTES) throw new Error('Archived resource response exceeds the bounded size.');
   const resultCount = output.toolName === 'list_chat_notes' ? output.notes.length
     : output.toolName === 'list_chat_albums' ? output.albums.length

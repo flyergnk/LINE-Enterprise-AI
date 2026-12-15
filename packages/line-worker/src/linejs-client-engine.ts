@@ -20,8 +20,9 @@ import { authInvalidationDetailOfName, decodeLinejsServerRejection, decodeSquare
   talkAuthInvalidationDetail, type AuthInvalidationDetail } from './line-server-error.js';
 import { classifyLinejsFailure, hasLinejsMethodTag, tagLinejsFailure } from './login-failure-detail.js';
 import { contactRelationOfEntry } from './linejs-contact-relation.js';
-import type { ContactRelationOutcome, FriendAddResult, FriendRelation, FriendRelationDiagnostic, LineTransport, OwnTicketResult, RelationCancellation,
+import type { CallLink, CallNotice, ContactRelationOutcome, FriendAddResult, FriendRelation, FriendRelationDiagnostic, LineTransport, OwnTicketResult, RelationCancellation,
   SquareChatInfo, SquareSyncResult, SyncItem, SyncResult, TransportIdentity } from './worker-loop.js';
+import { parseCancelCall, parseIncomingCall, type IncomingCallEvent } from '@evex/linejs/call';
 import { ObservedMemoryStorage } from './linejs-client-engine-storage.js';
 import { OperationCollector, decimal } from './linejs-client-engine-ops.js';
 import { readLinejsChatResource, type ChatResourceValue } from './linejs-client-engine-resources.js';
@@ -59,6 +60,43 @@ const REQUEST_ERROR_NAME = /^Request internal failed, ([A-Za-z0-9_]{1,64})\((\/[
 const INT64_MAX = 9223372036854775807n;
 /** The most operations that one `sync` call returns: the bounded batch limit of the worker loop. */
 const MAX_BATCH = 100;
+/** The most incoming calls that the engine keeps for an answer. The route and the credentials of a call stay here and nowhere else. */
+const MAX_INCOMING_CALLS = 8;
+/** A stored incoming call older than this (ms) is dropped; it is too old to answer. */
+const INCOMING_CALL_MAX_AGE_MS = 60_000;
+
+/**
+ * The first reason why linejs `parseIncomingAudioCall` gave no audio call for a NOTIFIED_RECEIVED_CALL operation. The checks follow the order
+ * of that function. The result holds fixed codes only (a field name, or a call kind of at most 8 letters or digits). It never holds a value
+ * of the route, a host, a token or a MID.
+ */
+function diagnoseRejectedCall(operation: Record<string, unknown>, ownMid: string): { code: string; info?: string } {
+  const userMid = /^u[0-9a-f]{32}$/;
+  const token = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+  const absent = (value: unknown) => value === undefined || value === '';
+  if (!userMid.test(ownMid)) return { code: 'call_own_mid_invalid' };
+  if (typeof operation.param1 !== 'string' || !userMid.test(operation.param1)) return { code: 'call_caller_invalid' };
+  if (operation.param1 === ownMid) return { code: 'call_caller_is_self' };
+  if (!token(operation.param2)) return { code: 'call_param_invalid', info: 'field:param2' };
+  let p: Record<string, unknown> | undefined;
+  try {
+    const parsed: unknown = typeof operation.param3 === 'string' && operation.param3.length <= 32768 ? JSON.parse(operation.param3) : undefined;
+    p = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
+  } catch { p = undefined; }
+  if (!p) return { code: 'call_param_invalid', info: 'field:param3' };
+  if (p.k !== 'CA') return { code: 'call_not_audio', info: `kind:${typeof p.k === 'string' && /^[A-Za-z0-9]{1,8}$/.test(p.k) ? p.k : 'other'}` };
+  if (!absent(p.g)) return { code: 'call_group' };
+  if (!absent(p.sei)) return { code: 'call_param_invalid', info: 'field:sei' };
+  if (p.n !== operation.param2) return { code: 'call_param_invalid', info: 'field:n' };
+  for (const field of ['vs', 'vfz', 'vtz'] as const) if (!token(p[field])) return { code: 'call_param_invalid', info: `field:${field}` };
+  if (typeof p.h !== 'string' || p.h.length === 0) return { code: 'call_param_invalid', info: 'field:h' };
+  if (typeof p.p !== 'number' && (typeof p.p !== 'string' || !/^\d{1,5}$/.test(p.p))) return { code: 'call_param_invalid', info: 'field:p' };
+  let comm: unknown;
+  try { comm = typeof p.vc === 'string' ? JSON.parse(p.vc) : undefined; } catch { comm = undefined; }
+  if (!comm || typeof comm !== 'object' || typeof (comm as { mpkey?: unknown }).mpkey !== 'string') return { code: 'call_param_invalid', info: 'field:vc' };
+  if (typeof operation.createdTime !== 'number' && typeof operation.createdTime !== 'bigint') return { code: 'call_param_invalid', info: 'field:createdTime' };
+  return { code: 'call_param_invalid', info: 'field:other' };
+}
 const MID_PREFIX = { direct: 'u', group: 'c', room: 'r', community: 'm' } as const;
 
 function ownData(error: unknown): Record<string, unknown> | null {
@@ -145,6 +183,9 @@ export class LinejsClientEngine implements LineTransport {
   /** Member MIDs of each group or room, as the last chat read gave them. The proof for the `sharedChat` basis. */
   readonly #chatMembers = new Map<string, Set<string>>();
   #talkQueue: TalkEntry[] = [];
+  /** Incoming 1:1 audio calls of this session by call id (linejs `parseIncomingCall` results). Memory only. */
+  readonly #incomingCalls = new Map<string, { event: IncomingCallEvent; callerMid: string; createdAt: number }>();
+  #callNotices: CallNotice[] = [];
   #squareQueue: unknown[] = [];
   #talkStarted = false;
   #squareStarted = false;
@@ -594,7 +635,7 @@ export class LinejsClientEngine implements LineTransport {
     for (const entry of batch) {
       if (entry.state === 'failed') operations.push({ operation: entry.op, decryptionError: { code: 'MISSING_E2EE_KEY', retryable: false } });
       else if (entry.op.message !== undefined && entry.op.message !== null) operations.push(entry.op);
-      else this.#collector.add(entry.op);
+      else { this.#collector.add(entry.op); this.#noteCallOperation(entry.op); }
     }
     const previous = this.#lastCursor ?? cursor;
     const after = this.#full.getTalkCursor();
@@ -613,9 +654,69 @@ export class LinejsClientEngine implements LineTransport {
     const readReceipts = this.#collector.receipts();
     const unsends = this.#collector.unsends();
     this.#collector.reset();
+    const callNotices = this.#callNotices;
+    this.#callNotices = [];
     return { cursorAfter, operations, rawOperationCount: batch.length,
-      ...(readReceipts.length === 0 ? {} : { readReceipts }), ...(unsends.length === 0 ? {} : { unsends }) };
+      ...(readReceipts.length === 0 ? {} : { readReceipts }), ...(unsends.length === 0 ? {} : { unsends }),
+      ...(callNotices.length === 0 ? {} : { callNotices }) };
   }
+
+  /**
+   * NOTIFIED_RECEIVED_CALL and CANCEL_CALL, parsed by the linejs functions `parseIncomingCall` and `parseCancelCall` (client/client.ts listen).
+   * `parseIncomingCall` binds the call to the logged-in MID and gives `audio` for an ordinary 1:1 audio call only; any other call is ignored.
+   * Only the ids leave this method. This method sends nothing to LINE.
+   */
+  #noteCallOperation(operation: Record<string, unknown>): void {
+    try {
+      if (operation.type === 'NOTIFIED_RECEIVED_CALL') {
+        const ownMid = this.#full.profile?.mid ?? '';
+        const event = parseIncomingCall(operation as never, ownMid);
+        const audio = event.audio;
+        if (!audio) { this.#callNotices.push({ kind: 'rejected', ...diagnoseRejectedCall(operation, ownMid) }); return; }
+        const now = Date.now();
+        for (const [callId, stored] of this.#incomingCalls) if (now - stored.createdAt > INCOMING_CALL_MAX_AGE_MS) this.#incomingCalls.delete(callId);
+        this.#incomingCalls.set(audio.callId, { event, callerMid: audio.callerMid, createdAt: audio.createdAt });
+        while (this.#incomingCalls.size > MAX_INCOMING_CALLS) this.#incomingCalls.delete(this.#incomingCalls.keys().next().value!);
+        this.#callNotices.push({ kind: 'incoming', callId: audio.callId, callerMid: audio.callerMid, createdAt: audio.createdAt });
+      } else if (operation.type === 'CANCEL_CALL') {
+        const cancel = parseCancelCall(operation as never);
+        let matched = false;
+        for (const [callId, stored] of this.#incomingCalls) {
+          if (cancel.callMid === callId || cancel.callMid === stored.callerMid || cancel.from === stored.callerMid || cancel.from === callId) {
+            this.#incomingCalls.delete(callId);
+            this.#callNotices.push({ kind: 'cancelled', callId });
+            matched = true;
+          }
+        }
+        if (!matched) this.#callNotices.push({ kind: 'rejected', code: 'call_cancel_unmatched' });
+      }
+    } catch {
+      // A call operation that cannot be parsed starts no call. The worker loop records the code.
+      this.#callNotices.push({ kind: 'rejected', code: 'call_parse_failed' });
+    }
+  }
+
+  /**
+   * The linejs call `client.call.answerIncoming(event, { deviceId, signal, timeoutMs })` (client/features/call/mod.ts). The event is the
+   * result of `parseIncomingCall` of this session; linejs parses its `raw` operation again. The transport it returns is wrapped as a `CallLink`.
+   */
+  async answerCall(callId: string, options: Readonly<{ deviceId: string; signal: AbortSignal; timeoutMs: number }>): Promise<CallLink> {
+    if (this.#revoked) throw new EffectDeniedError('transport is revoked');
+    const stored = this.#incomingCalls.get(callId);
+    this.#incomingCalls.delete(callId);
+    if (!stored || Date.now() - stored.createdAt > INCOMING_CALL_MAX_AGE_MS) throw Object.assign(new Error('incoming call not found'), { code: 'CALL_NOT_FOUND' });
+    const transport = await this.#linejs(() => this.#client.call.answerIncoming(stored.event,
+      { deviceId: options.deviceId, signal: options.signal, timeoutMs: options.timeoutMs }));
+    return {
+      send: (packet) => transport.send(packet),
+      receive: () => transport.receive(),
+      ended: transport.ended.then((reason) => ({ by: reason.by })),
+      close: () => transport.close(),
+    };
+  }
+
+  /** Forgets an incoming call that was not answered. */
+  dropCall(callId: string): void { this.#incomingCalls.delete(callId); }
 
   /** The linejs listener for Square events (`client.listen({ square: true })`). Tokens come from `LinejsFullClient.getSquareToken`. */
   async syncSquare(request: Readonly<{ syncToken?: string; continuationToken?: string }>): Promise<SquareSyncResult> {
@@ -1021,6 +1122,8 @@ export class LinejsClientEngine implements LineTransport {
 
   revoke(): void {
     this.#revoked = true;
+    this.#incomingCalls.clear();
+    this.#callNotices = [];
     this.#cancelTokenRefresh(true);
     this.#listenAbort.abort();
     this.#poke();

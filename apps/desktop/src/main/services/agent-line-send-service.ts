@@ -86,7 +86,20 @@ export interface AgentLineSendOptions {
   sessions?: Pick<ExternalSessionRepository, 'upsertSession' | 'recordMessage' | 'openOrExtendWatch'>;
   /** Test hook: per-call budget. */
   callBudgetMs?: number;
+  /**
+   * True when the account worker is bound in ACTIVE_CONTROL and has reported login and connection ready.
+   * A system send waits for it (SYSTEM_SEND_LOGIN_WAIT_MS) before it plans anything. Absent = no wait.
+   */
+  isLoggedIn?(accountId: string): Promise<boolean>;
+  /** Test hook: longest wait for the login of a system send. */
+  loginWaitMs?: number;
+  /** Test hook: poll interval of that wait. */
+  loginPollMs?: number;
 }
+
+/** Longest time a system send waits for its account to be logged in (the worker needs a short time after an app start). */
+export const SYSTEM_SEND_LOGIN_WAIT_MS = 120_000;
+const SYSTEM_SEND_LOGIN_POLL_MS = 500;
 
 /** The principal prefix of an external MCP call; only these calls may carry `session`. */
 const EXTERNAL_PRINCIPAL_PREFIX = 'local-client:';
@@ -260,6 +273,12 @@ export class AgentLineSendService implements AgentLineSendHandler {
   /** run() calls that have not settled; shutdown waits for them inside its timeout. */
   private readonly inflightRuns = new Set<Promise<void>>();
   private readonly callBudgetMs: number;
+  /** Shared login wait deadline (epoch ms) of each account, in memory only; cleared when the account is seen logged in and on shutdown. */
+  private readonly loginDeadlines = new Map<string, number>();
+  /** System sends that are in waitForLogin now; hasPending counts them. */
+  private loginWaiting = 0;
+  /** Set by beginStop: no login wait runs or starts. */
+  private loginWaitsEnded = false;
 
   constructor(private readonly options: AgentLineSendOptions) {
     this.callBudgetMs = options.callBudgetMs ?? SEND_CALL_BUDGET_MS;
@@ -270,9 +289,9 @@ export class AgentLineSendService implements AgentLineSendHandler {
     return this.queue.filter((entry) => entry.call.plan.jobId === jobId).length + (this.active?.call.plan.jobId === jobId ? 1 : 0);
   }
 
-  /** True while any item is queued or in flight; the automatic updater waits for false. */
+  /** True while any item is queued or in flight, or a system send waits for its login; the automatic updater waits for false. */
   hasPending(): boolean {
-    return this.queue.length > 0 || this.active !== undefined;
+    return this.queue.length > 0 || this.active !== undefined || this.loginWaiting > 0;
   }
 
   async readableProjectFolders(jobId: string): Promise<readonly string[]> {
@@ -593,6 +612,15 @@ export class AgentLineSendService implements AgentLineSendHandler {
     if (accountId !== input.target.accountId || !await this.options.canWriteLine(accountId)) return deny('send_line_unavailable');
     const target = await messages.getSendTarget(accountId, input.target.chatType, input.target.chatId).catch(() => null);
     if (!target) return deny('send_target_invalid');
+    if (!await this.waitForLogin(accountId, input.signal)) {
+      if (this.waitCancelled(input.signal)) return unavailable;
+      // The account did not log in within the bound: no command went to the worker, so nothing was sent. One audit row, the real code.
+      const fault: SendFault = { source: 'worker', outcome: 'failed', code: 'NOT_LOGGED_IN', detail: null };
+      await this.audit({ jobId: input.runId, accountId, principalId, chatType: input.target.chatType, chatId: input.target.chatId,
+        itemIndex: 0, itemKind: 'text', byteSize, status: 'failed', errorCode: sendFaultDbCode(fault) });
+      recordSendFault(this.options.audit, { accountId, jobId: input.runId, requestId: randomUUID(), operation: 'sendText' }, fault);
+      return { status: 'failed', code: 'send_failed' };
+    }
     const plan: SendPlan = { jobId: input.runId, principalId, accountId, chatType: target.chatType,
       chatId: target.chatId, workspacePath: null, items: [{ index: 0, auditKind: 'text', kind: 'text', parts, byteSize }],
       ...(input.onMessageSent ? { onMessageSent: input.onMessageSent } : {}) };
@@ -616,6 +644,14 @@ export class AgentLineSendService implements AgentLineSendHandler {
     const attachment=source?.attachments.find((candidate)=>candidate.attachmentId===input.attachmentId);
     if(!source || source.masked || !attachment || attachment.accountId!==input.source.accountId
       || attachment.status!==ATTACHMENT_STORED_STATUS || !attachment.relativePath || !attachment.sha256 || attachment.sizeBytes===null) return fail;
+    if(!await this.waitForLogin(accountId,input.signal)) {
+      if(this.waitCancelled(input.signal)) return fail;
+      const fault:SendFault={source:'worker',outcome:'failed',code:'NOT_LOGGED_IN',detail:null};
+      await this.audit({jobId:input.runId,accountId,principalId:SYSTEM_FORWARD_PRINCIPAL,chatType:input.target.chatType,chatId:input.target.chatId,
+        itemIndex:0,itemKind:'attachment',byteSize:attachment.sizeBytes,status:'failed',errorCode:sendFaultDbCode(fault)});
+      recordSendFault(this.options.audit,{accountId,jobId:input.runId,requestId:randomUUID(),operation:'sendMedia'},fault);
+      return {status:'failed',code:'send_failed'};
+    }
     const plan:SendPlan={jobId:input.runId,principalId:SYSTEM_FORWARD_PRINCIPAL,accountId,chatType:input.target.chatType,
       chatId:input.target.chatId,workspacePath:null,managedForward:{attachmentId:input.attachmentId,source:input.source},
       items:[{index:0,auditKind:'attachment',kind:'media',mediaKind:attachment.kind==='image'?'image':'file',
@@ -626,6 +662,49 @@ export class AgentLineSendService implements AgentLineSendHandler {
     if(result?.status==='sent') return {status:'sent'};
     if(result?.status==='unknown') return {status:'unknown',code:'send_unknown'};
     return {status:'failed',code:result?.status==='failed'?result.code??'send_failed':'send_line_unavailable'};
+  }
+
+  /**
+   * Waits until the account is logged in and connected, for at most the login wait bound. It only reads state: it sends nothing and
+   * never repeats a send, so a message cannot go out twice because of the wait. False = not logged in at the bound, or stop / cancel.
+   */
+  private async waitForLogin(accountId: string, signal?: AbortSignal): Promise<boolean> {
+    this.loginWaiting += 1;
+    try { return await this.pollLogin(accountId, signal); } finally { this.loginWaiting -= 1; }
+  }
+
+  /** True when a system send stopped before it planned anything: the service stops, the login waits ended (beginStop) or the call was cancelled. */
+  private waitCancelled(signal?: AbortSignal): boolean {
+    return this.stopping || this.loginWaitsEnded || !!signal?.aborted;
+  }
+
+  /** Ends every login wait at once and makes later system sends not wait. A logged-in account still sends. Called first in the app shutdown. */
+  beginStop(): void {
+    this.loginWaitsEnded = true;
+    this.loginDeadlines.clear();
+  }
+
+  private async pollLogin(accountId: string, signal?: AbortSignal): Promise<boolean> {
+    const isLoggedIn = this.options.isLoggedIn;
+    if (!isLoggedIn) return true;
+    const poll = this.options.loginPollMs ?? SYSTEM_SEND_LOGIN_POLL_MS;
+    for (;;) {
+      if (this.stopping || signal?.aborted) return false;
+      // Seen logged in: the shared deadline of the account is cleared, so a later logout starts a new wait.
+      if (await isLoggedIn(accountId).catch(() => false)) { this.loginDeadlines.delete(accountId); return true; }
+      if (this.loginWaitsEnded) return false;
+      // One deadline per account: the first waiting send starts it, every later send waits only until it. After it, a send fails at once.
+      // A deadline that is older than one more window lapses: the next send starts a new wait.
+      const window = this.options.loginWaitMs ?? SYSTEM_SEND_LOGIN_WAIT_MS;
+      let deadline = this.loginDeadlines.get(accountId);
+      if (deadline === undefined || Date.now() > deadline + window) {
+        deadline = Date.now() + window;
+        this.loginDeadlines.set(accountId, deadline);
+      }
+      const left = deadline - Date.now();
+      if (left <= 0) return false;
+      await new Promise<void>((resolve) => { setTimeout(resolve, Math.min(poll, left)); });
+    }
   }
 
   private async currentBinding(accountId: string): Promise<ActiveBinding | null> {
@@ -966,6 +1045,7 @@ export class AgentLineSendService implements AgentLineSendHandler {
   async shutdown(): Promise<void> {
     if (this.stopping) return;
     this.stopping = true;
+    this.loginDeadlines.clear();
     const purged = this.purge(() => true, 'skipped_stopping');
     this.controller.abort();
     const loop = this.pumping;

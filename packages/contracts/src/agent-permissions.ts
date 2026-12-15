@@ -39,6 +39,8 @@ export const AGENT_PERMISSIONS = [
     defaultEffect: 'ALLOW', contextRule: 'CURRENT_CHAT' },
   { id: 'project_folder.write', label: '寫入專案資料夾', description: '允許 Agent 在管理者以 /folder rw 綁定為可讀寫的專案資料夾內建立與修改檔案。',
     defaultEffect: 'DENY', contextRule: 'CURRENT_CHAT' },
+  { id: 'call.answer', label: '接聽語音通話', description: '允許 Agent 帳號接聽此使用者的 1:1 語音通話；通話中的 Agent 與文字聊天使用相同的白名單權限與工具。',
+    defaultEffect: 'DENY', contextRule: 'ACCOUNT' },
 ] as const satisfies readonly AgentPermissionDefinition[];
 
 export type AgentPermissionId = (typeof AGENT_PERMISSIONS)[number]['id'];

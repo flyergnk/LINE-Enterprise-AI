@@ -54,6 +54,12 @@ const AddFriendBasisSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('reciprocal') }),
   z.strictObject({ kind: z.literal('qrTicket'), ticket: TicketIdSchema }),
 ]);
+/** A LINE call id (`vs` of the incoming call operation): a short token. */
+const CallId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+/** The call device id: base64 of 32 random bytes. Main creates it. The worker keeps it in memory for one answer only. */
+const CallDeviceId = z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
+/** Real cause of a failed answer: `call_answer_failed` or `call_answer_failed:<cause>`. */
+export const CALL_ANSWER_CODE_PATTERN = /^call_answer_failed(?::[a-z0-9_]{1,48})?$/;
 const Conversation = Bound.merge(ReplyConversationKeySchema);
 /** The community chat (m...) of a thread: a thread command addresses the thread by chatId (thread MID) and the community by parentChatId. */
 const ParentChatMid = z.string().regex(/^m[0-9a-f]{32}$/);
@@ -258,6 +264,12 @@ export const LineWorkerCommandSchema = z.discriminatedUnion('type', [
   // A thread attachment is not downloaded: the chat type excludes thread.
   Conversation.extend({ type: z.literal('downloadAttachment'), chatType: z.enum(['direct', 'group', 'room', 'community']), requestId: Id, attemptToken: z.uuid(), messageId: Id, attachmentId: z.uuid(), externalAttachmentId: Id, kind: z.enum(['image', 'video', 'audio', 'file']), occurredAt: z.iso.datetime({ offset: true }), originalFileName: z.string(), senderId: Id.optional(), senderDisplayName: z.string().max(256).nullable().optional(), lineMessage: JsonValueSchema, maxBytes: z.number().int().positive(), timeoutMs: z.number().int().positive() }),
   Bound.extend({ type: z.literal('cancelAttachmentDownload'), attachmentId: z.uuid(), attemptToken: z.uuid() }),
+  /**
+   * Answers one incoming 1:1 audio call of an Agent account (docs/architecture/agent-line-call.md). The command is sent with one
+   * MessagePort in its transfer list: the Opus packets of the call use that port, never the command or event channel.
+   */
+  Bound.extend({ type: z.literal('answerCall'), callId: CallId, deviceId: CallDeviceId }),
+  Bound.extend({ type: z.literal('hangUpCall'), callId: CallId }),
   Bound.extend({ type: z.literal('revokeControl') }),
   Bound.extend({ type: z.literal('stop') }),
 ]);
@@ -346,6 +358,20 @@ export const LineWorkerEventSchema = z.union([
     diagnostic: SafeDiagnosticSchema.optional(), requestId: Id.max(128).optional(),
     /** Status of the CHROMEOS ltsm store; present only with code CHROME_LTSM_UNAVAILABLE. */
     chromeLtsmStatus: z.enum(['missing', 'wrong-version', 'corrupt']).optional() }),
+  /** An incoming 1:1 audio call that passed every gate of the worker. The route and the credentials stay in the worker. */
+  Bound.extend({ type: z.literal('callIncoming'), callId: CallId, callerMid: UserMid, createdAt: z.number().int().positive() }),
+  /**
+   * One bounded record of a call operation for the audit: `observed` (the worker saw the operation) or `dropped` (a parse step or a gate stopped it).
+   * `code` and `info` are fixed machine codes and numbers only. They never hold a route, a host, a token or a credential.
+   */
+  Bound.extend({ type: z.literal('callTrace'), stage: z.enum(['observed', 'dropped']), code: z.string().regex(/^[a-z0-9_]{1,48}$/),
+    info: z.string().regex(/^[A-Za-z0-9_.:-]{1,40}$/).optional(), callId: CallId.optional() }),
+  Bound.extend({ type: z.literal('callCancelled'), callId: CallId }),
+  Bound.extend({ type: z.literal('callAnswerResult'), callId: CallId, ok: z.boolean(), code: z.string().regex(CALL_ANSWER_CODE_PATTERN).nullable() })
+    .superRefine((result, context) => {
+      if (result.ok !== (result.code === null)) context.addIssue({ code: 'custom', path: ['code'], message: 'code is required with ok false and not allowed with ok true' });
+    }),
+  Bound.extend({ type: z.literal('callEnded'), callId: CallId, by: z.enum(['local', 'remote']) }),
   AttachmentResultSchema,
   Bound.extend({ type: z.literal('attachmentCancelAck'), attachmentId: z.uuid(), attemptToken: z.uuid(), cancelled: z.boolean() }),
 ]);

@@ -51,6 +51,17 @@ export function encodeVideoFrame(jpeg: Uint8Array): Buffer | null {
   return Buffer.concat([Buffer.from([FRAME_KIND.video]), jpeg]);
 }
 
+/**
+ * Uplink frame of an Agent account call (client to server): byte 0x01, then PCM16LE mono at the sample rate of the hello.
+ * The length must be a whole number of samples and at most 1 s of audio. Any other frame gives null.
+ */
+export function parseUplinkFrame(frame: Uint8Array, sampleRate: AudioSampleRate): Uint8Array | null {
+  if (frame.byteLength < 3 || frame[0] !== FRAME_KIND.audio) return null;
+  const pcm = frame.subarray(1);
+  if (pcm.byteLength % 2 !== 0 || pcm.byteLength > sampleRate * 2) return null;
+  return pcm;
+}
+
 export type StreamControl =
   | { type: 'ready'; audio: { sampleRate: AudioSampleRate }; video: { fps: number } | null }
   | { type: 'camera'; state: 'on' | 'off' }

@@ -192,12 +192,14 @@ export const OfficialLineControlTestCaptureDeviceResultSchema = z.strictObject({
 export const OFFICIAL_LINE_VOICE_ROUTES = ['off', 'openai', 'local'] as const;
 export const OFFICIAL_LINE_VOICE_OPENAI_MODELS = ['gpt-realtime-2.1-mini', 'gpt-realtime-2.1'] as const;
 export const OFFICIAL_LINE_VOICE_LOCAL_MODELS = ['small', 'medium', 'large-v3-turbo'] as const;
-/** The downloadable items: the speech program and the three recognition models. */
-export const OFFICIAL_LINE_VOICE_ITEMS = ['program', 'small', 'medium', 'large-v3-turbo'] as const;
+/** The computing of the local recognition: the GPU (NVIDIA CUDA) program or the CPU program. */
+export const OFFICIAL_LINE_VOICE_WHISPER_BACKENDS = ['gpu', 'cpu'] as const;
+/** The downloadable items: the CPU speech program, the three recognition models and the GPU (CUDA 12.4) speech program. */
+export const OFFICIAL_LINE_VOICE_ITEMS = ['program', 'small', 'medium', 'large-v3-turbo', 'program-cuda'] as const;
 export const OFFICIAL_LINE_VOICE_ANSWER_DELAY_MAX_MS = 30000;
 /** The fixed text of the output test and of the listen test. */
 export const OFFICIAL_LINE_VOICE_TEST_TEXT = '這是語音輸出測試。';
-export const OFFICIAL_LINE_VOICE_SETTING_NAMES = ['route', 'answerDelayMs', 'outputDevice', 'openaiModel', 'localModel', 'ttsVoice'] as const;
+export const OFFICIAL_LINE_VOICE_SETTING_NAMES = ['route', 'answerDelayMs', 'outputDevice', 'openaiModel', 'localModel', 'ttsVoice', 'whisperBackend'] as const;
 
 export type OfficialLineVoiceItem = typeof OFFICIAL_LINE_VOICE_ITEMS[number];
 export type OfficialLineVoiceSettingName = typeof OFFICIAL_LINE_VOICE_SETTING_NAMES[number];
@@ -211,6 +213,7 @@ export const OfficialLineVoiceSettingsSchema = z.strictObject({
   localModel: z.enum(OFFICIAL_LINE_VOICE_LOCAL_MODELS),
   /** A voice name, or `default`. */
   ttsVoice: z.string().min(1).max(512),
+  whisperBackend: z.enum(OFFICIAL_LINE_VOICE_WHISPER_BACKENDS),
 });
 export type OfficialLineVoiceSettingsDto = z.infer<typeof OfficialLineVoiceSettingsSchema>;
 
@@ -239,6 +242,8 @@ export const OfficialLineControlGetVoiceSettingsResultSchema = OfficialLineVoice
   outputIsCapture: z.boolean(),
   /** The synthesis voices; null when the media program gave no list. */
   voices: z.array(OfficialLineVoiceNameSchema).nullable(),
+  /** The NVIDIA GPU check of this computer (nvidia-smi, no network): `driverOk` is true when the driver supports CUDA 12.4 (551.61 or newer on Windows). */
+  gpu: z.strictObject({ nvidia: z.boolean(), driverOk: z.boolean(), name: z.string().max(128).nullable(), driver: z.string().max(32).nullable() }),
 });
 export type OfficialLineVoiceSettingsViewDto = z.infer<typeof OfficialLineControlGetVoiceSettingsResultSchema>;
 

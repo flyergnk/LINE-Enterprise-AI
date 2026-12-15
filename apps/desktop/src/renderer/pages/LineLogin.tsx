@@ -47,6 +47,9 @@ const knownImportKeys = {
   process_missing: 'openLineAndLogInToThePrimaryAdministrator', key_unavailable: 'openLineAndLogInToThePrimaryAdministrator',
   reader_process_count_invalid: 'openLineAndLogInToThePrimaryAdministrator', candidate_ambiguous: 'multipleLineDatabasesAreUpdatingTryAgainShortly',
   line_window_ambiguous: 'multipleLineWindowsAreOpenCloseTheOtherWindows',
+  candidate_missing: 'externalMonitorDetailCandidateMissing', candidate_limit: 'externalMonitorDetailCandidateLimit',
+  process_ambiguous: 'externalMonitorDetailProcessAmbiguous', process_limit: 'externalMonitorDetailProcessAmbiguous',
+  unsupported_build: 'externalMonitorDetailUnsupportedBuild', build_rotation: 'externalMonitorDetailUnsupportedBuild',
 } as const;
 /** Detail codes after `<failure code>:`. They give the real reason of a reader failure. */
 const importDetailKeys = {

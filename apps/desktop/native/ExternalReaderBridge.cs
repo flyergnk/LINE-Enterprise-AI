@@ -463,7 +463,7 @@ internal static class ExternalReaderBridge {
           using (Sqlite3Mc fixtureWriter = Sqlite3Mc.OpenFixtureWriter(inventory.DatabasePath, key))
             fixtureWriter.CreateFixtureBackupPayload(8 * 1024 * 1024);
           Sqlite3Mc.TestBackupAfterBatch = delegate() {
-            string sourceDatabase = Path.Combine(TestOfficialSourceRoot, "Data", "db", "messages.edb");
+            string sourceDatabase = Path.Combine(TestOfficialSourceRoot, "Data", "db", "qw00112233445566778899aabbccdd.edb");
             using (Sqlite3Mc writer = Sqlite3Mc.OpenFixtureWriter(sourceDatabase, key)) writer.UpdateFixtureBackupMarker();
             Console.Error.WriteLine("TEST_BACKUP_MUTATION:1");
           };

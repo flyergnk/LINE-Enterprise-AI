@@ -5,7 +5,7 @@
  */
 
 export type VoiceModelId = 'small' | 'medium' | 'large-v3-turbo';
-export type VoiceItemId = 'program' | VoiceModelId;
+export type VoiceItemId = 'program' | 'program-cuda' | VoiceModelId;
 
 export type VoicePin = Readonly<{
   id: VoiceItemId;
@@ -22,6 +22,23 @@ export type VoicePin = Readonly<{
  * b5907 is a GitHub prerelease.
  */
 export const WHISPER_RELEASE_TAG = 'b5907';
+
+/**
+ * The GPU program: the CUDA 12.4 build of the same release. Values from https://api.github.com/repos/ggml-org/whisper.cpp/releases/tags/b5907
+ * (asset whisper-bin-win-cuda-12.4.0-x64.zip: size and digest). It needs an NVIDIA driver of 551.61 or newer on Windows
+ * (https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html, table of the minimum driver versions, CUDA 12.4 GA).
+ */
+export const WHISPER_CUDA_PROGRAM_PIN: VoicePin = Object.freeze({
+  id: 'program-cuda',
+  kind: 'program',
+  url: 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip',
+  size: 735_571_214,
+  sha256: '34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039',
+  fileName: 'whisper-bin-win-cuda-12.4.0-x64.zip',
+});
+
+/** The lowest NVIDIA driver version for CUDA 12.4 GA on Windows. */
+export const CUDA_MIN_DRIVER_WINDOWS = '551.61';
 
 /** Name of the server program inside the zip. Open point: the zip list was not read (no download allowed); the code searches for this name. */
 export const WHISPER_SERVER_EXE_NAME = 'whisper-server.exe';
@@ -60,10 +77,12 @@ export const WHISPER_MODEL_PINS: Readonly<Record<VoiceModelId, VoicePin>> = Obje
   }) as VoicePin,
 });
 
-export const VOICE_ITEM_IDS: readonly VoiceItemId[] = Object.freeze(['program', 'small', 'medium', 'large-v3-turbo']);
+export const VOICE_ITEM_IDS: readonly VoiceItemId[] = Object.freeze(['program', 'program-cuda', 'small', 'medium', 'large-v3-turbo']);
 
 export function pinOf(item: VoiceItemId): VoicePin {
-  return item === 'program' ? WHISPER_PROGRAM_PIN : WHISPER_MODEL_PINS[item];
+  if (item === 'program') return WHISPER_PROGRAM_PIN;
+  if (item === 'program-cuda') return WHISPER_CUDA_PROGRAM_PIN;
+  return WHISPER_MODEL_PINS[item];
 }
 
 /** Redirects are followed only when the target host matches one of these (HTTPS only). */

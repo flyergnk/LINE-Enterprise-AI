@@ -22,7 +22,7 @@ export const IPC_ACTION_CODES = [
   'setAgentExecutionPolicy', 'listAgentToolAllowlist', 'removeAgentToolAllowlistEntry', 'clearAgentToolAllowlist',
   'decideAgentApproval', 'listPendingAgentApprovals', 'setAgentFolderLink', 'createChatFolder', 'openChatFolder',
   'listProjectFolders', 'chooseProjectFolder', 'bindProjectFolder', 'unbindProjectFolder',
-  'listAgentSchedules', 'createAgentSchedule', 'updateAgentSchedule', 'deleteAgentSchedule', 'listAgentScheduleRuns', 'listAgentScheduleTargets', 'previewAgentScheduleNewMessages',
+  'listAgentSchedules', 'createAgentSchedule', 'updateAgentSchedule', 'deleteAgentSchedule', 'agentScheduleRunNow', 'listAgentScheduleRuns', 'listAgentScheduleTargets', 'previewAgentScheduleNewMessages',
   'getAgentExtensions', 'saveAgentMcpServer', 'deleteAgentMcpServer', 'setAgentMcpServerEnabled', 'confirmAgentMcpServer', 'setAgentExtensionTools',
   'listAgentMcpImportCandidates', 'importAgentMcpServers', 'listAgentMcpServerChats', 'setAgentMcpServerChats', 'loginAgentMcpServer',
   'getChatWorkNotes', 'getChatWorkNoteVersion', 'saveChatWorkNote',
@@ -41,4 +41,5 @@ export const IPC_ACTION_CODES = [
   'officialLineControlGetVoiceSettings', 'officialLineControlSetVoiceSetting', 'officialLineControlSaveVoiceKey', 'officialLineControlClearVoiceKey',
   'officialLineControlGetVoiceDownloads', 'officialLineControlStartVoiceDownload', 'officialLineControlCancelVoiceDownload',
   'officialLineControlRemoveVoiceDownload', 'officialLineControlPlayVoiceTest', 'officialLineControlListenVoice',
+  'agentLineCallGetSettings', 'agentLineCallSetEnabled', 'agentLineCallSetGreeting',
 ] as const;

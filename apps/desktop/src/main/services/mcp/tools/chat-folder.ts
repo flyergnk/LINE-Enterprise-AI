@@ -66,7 +66,7 @@ export const chatFolderHandler: InternalStagedToolHandler<NonNullable<McpService
     const job = (await client.query<{ account_id: string | null; chat_type: string | null; chat_id: string | null; free_mode: boolean | null; source_type: string | null }>(
       'SELECT account_id, chat_type, chat_id, free_mode, source_type FROM agent_jobs WHERE job_id = $1', [context.jobId])).rows[0];
     // A free-mode member job (principal user with FREE_MODE_MEMBER_ID) never reaches 附件: the tool refuses every action.
-    if (job?.source_type === 'line' && job.free_mode === true) {
+    if ((job?.source_type === 'line' || job?.source_type === 'call') && job.free_mode === true) {
       return { data: { kind: 'error', code: 'PERMISSION_DENIED', message: 'This job does not have permission to use this tool.' }, resultCount: 0, refused: 'PERMISSION_DENIED' as const };
     }
     let key: WritableConversationKey;

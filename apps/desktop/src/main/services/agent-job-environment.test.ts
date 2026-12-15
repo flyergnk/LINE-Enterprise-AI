@@ -26,7 +26,7 @@ const store: ChatFolderStore = {
 };
 const userPermissions = (overrides: Partial<EffectivePermissions> = {}): EffectivePermissions => ({
   'records.query_current_chat': 'ALLOW', 'records.query_all_chats': 'DENY', 'chat_folder.read': 'ALLOW',
-  'chat_folder.write': 'DENY', 'agent.local_tools': 'DENY', 'project_folder.read': 'DENY', 'project_folder.write': 'DENY', ...overrides });
+  'chat_folder.write': 'DENY', 'agent.local_tools': 'DENY', 'project_folder.read': 'DENY', 'project_folder.write': 'DENY', 'call.answer': 'DENY', ...overrides });
 
 function environment(policy: JobPolicy | null, getExecutionLevel?: () => Promise<'read_only'|'workspace_write'|'trust'|'full'>) {
   return new AgentJobEnvironmentService({ resolvePolicy: async () => policy, ...(getExecutionLevel ? { getExecutionLevel } : {}),

@@ -1,6 +1,15 @@
 // The common shape of a voice route (OpenAI or local) that the voice service runs for one call.
+import type { PlaybackHandlers, PlaybackSession } from '../official-line-call/index.js';
+
+/** Opens a playback session that the caller supplies (the same shape as `MediaClient.startPlayback` without the device). */
+export type OpenPlayback = (sampleRate: number, handlers: PlaybackHandlers) => PlaybackSession;
+
+/** The group of a stage record. The service allows at most 20 records of each group for a call (`voice_trace_limited` names the rest). */
+export type VoiceTraceKind = 'utterance' | 'reply' | 'tts' | 'error' | 'other';
 
 export interface VoiceRouteEvents {
+  /** One bounded stage record: a fixed code and an optional fixed info (letters, digits and `_ . : -`). It never throws and never carries text or audio. */
+  trace?(code: string, info?: string, kind?: VoiceTraceKind): void;
   /** The route asks to hang up the call. */
   hangUp(): void;
   /** The route ended by itself. Called one time. `code` follows the slug style of the audit codes. */

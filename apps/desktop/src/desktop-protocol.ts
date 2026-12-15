@@ -67,7 +67,7 @@ const SystemActionLabel = z.enum(['系統操作失敗', '系統啟動', '系統�
   '新增使用者：加入 LINE 好友', '新增使用者：重新確認好友', '新增使用者：授權預檢', '新增使用者：寫入白名單', '相簿照片下載',
   '自由模式回覆判斷', '自由模式中斷回覆', '下載橋接訊息驗證', '自動更新', '聊天室規則檔已還原', 'Agent 回覆稽核', '本機快取收集', 'LOG 匯出', 'LINE 重新啟動指令', '取消首次匯入並刪除資料',
   'LINE 訊息延遲（LINE 至本機）', 'LINE 訊息延遲（本機佇列／寫入）',
-  'ACP Bot 啟動', 'ACP Bot 結束', 'ACP Bot 對話輪次', 'ACP Bot 工具許可', 'ACP Bot 設定變更', '社群成員授權變更', '官方 LINE 操作設定變更', 'LINE 連線自檢']);
+  'ACP Bot 啟動', 'ACP Bot 結束', 'ACP Bot 對話輪次', 'ACP Bot 工具許可', 'ACP Bot 設定變更', '社群成員授權變更', '官方 LINE 操作設定變更', 'LINE 連線自檢', 'MCP 資料庫忙碌（可重試）', 'Agent 來電流程', 'MCP 呼叫執行後被取消（結果未知）']);
 const SystemPhaseLabel = z.enum(['已提出', '已完成', '失敗', '已記錄']);
 const AttachmentStatusLabel = z.enum(['等待下載', '下載中', '已完成', '已過期', '重試中', '下載失敗']);
 const LocalSystemErrorCode = z.enum(['DATABASE_WRITE_FAILED', 'FALLBACK_WRITE_FAILED', 'WORKER_STOP_FAILED', 'WORKER_STOP_TIMEOUT',

@@ -116,6 +116,11 @@ export const OFFICIAL_LINE_CALL_VOICE_OUTPUT_DEVICE_KEY = 'official_line_call_vo
 export const OFFICIAL_LINE_CALL_VOICE_OPENAI_MODEL_KEY = 'official_line_call_voice_openai_model';
 export const OFFICIAL_LINE_CALL_VOICE_LOCAL_MODEL_KEY = 'official_line_call_voice_local_model';
 export const OFFICIAL_LINE_CALL_VOICE_TTS_VOICE_KEY = 'official_line_call_voice_tts_voice';
+export const OFFICIAL_LINE_CALL_VOICE_WHISPER_BACKEND_KEY = 'official_line_call_voice_whisper_backend';
+/** Switch of the Agent account call (docs/architecture/agent-line-call.md). Value: a JSON boolean. A missing row means off; any stored value other than true means off. Read and written by OfficialLineCallRepository only. */
+export const AGENT_LINE_CALL_ENABLED_KEY = 'agent_line_call_enabled';
+/** Greeting of the Agent account call (docs/architecture/agent-line-call.md). Value: a JSON string of at most 200 characters. A missing row means the default text; an empty string means no greeting. Read and written by OfficialLineCallRepository only. */
+export const AGENT_LINE_CALL_GREETING_KEY = 'agent_line_call_greeting';
 export const OFFICIAL_THUMB_KEY = 'official_thumb_key';
 /** Toggle of the automatic download of new External Monitor attachments through the download bridge. Value: {"enabled": boolean}. */
 export const EXTERNAL_BRIDGE_AUTO_DOWNLOAD_KEY = 'external_bridge_auto_download';

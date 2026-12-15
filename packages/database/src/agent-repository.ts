@@ -37,7 +37,7 @@ export interface LineChatSessionKey {
 /** One turn of a transcript: the user's prompt or the Agent's final text. */
 export interface TranscriptEvent { role: 'user' | 'assistant'; text: string }
 const TRANSCRIPT_JOB_LIMIT = 24;
-export type AgentJobSourceType = 'line' | 'ui' | 'schedule' | 'task' | 'worker';
+export type AgentJobSourceType = 'line' | 'ui' | 'schedule' | 'task' | 'worker' | 'call';
 
 /** The job source a queue key addresses; every key-scoped job query filters on it so the room, the schedule queue, the task queue and the worker queue never mix. */
 /** The stored chat_type column of a key: the chatType 'schedule', 'task' and 'worker' of the account-less keys is virtual (rows store NULL). */
@@ -75,7 +75,7 @@ interface AgentJobBase {
   /** True when the provider came from a one-off `/agent <provider> <text>` prefix (agent_jobs.provider_pinned). Absent otherwise. */
   providerPinned?: boolean;
 }
-export type AgentJob = AgentJobBase & ({ sourceType: 'line' } & ReplyConversationKey | { sourceType: 'ui' } & AgentRoomKey | { sourceType: 'schedule' } & AgentScheduleQueueKey | { sourceType: 'task' } & AgentTaskQueueKey | { sourceType: 'worker' } & AgentWorkerQueueKey);
+export type AgentJob = AgentJobBase & ({ sourceType: 'line' } & ReplyConversationKey | { sourceType: 'call' } & ReplyConversationKey |{ sourceType: 'ui' } & AgentRoomKey | { sourceType: 'schedule' } & AgentScheduleQueueKey | { sourceType: 'task' } & AgentTaskQueueKey | { sourceType: 'worker' } & AgentWorkerQueueKey);
 
 export type AgentJobStatusProjection = {
   jobId: string;
@@ -84,7 +84,7 @@ export type AgentJobStatusProjection = {
   revision: string;
   /** True for a group free-mode job (agent_jobs.free_mode). Absent otherwise. */
   freeMode?: boolean;
-} & ({ sourceType: 'line' } & ReplyConversationKey | { sourceType: 'ui' } & AgentRoomKey | { sourceType: 'schedule' } & AgentScheduleQueueKey | { sourceType: 'task' } & AgentTaskQueueKey | { sourceType: 'worker' } & AgentWorkerQueueKey);
+} & ({ sourceType: 'line' } & ReplyConversationKey | { sourceType: 'call' } & ReplyConversationKey |{ sourceType: 'ui' } & AgentRoomKey | { sourceType: 'schedule' } & AgentScheduleQueueKey | { sourceType: 'task' } & AgentTaskQueueKey | { sourceType: 'worker' } & AgentWorkerQueueKey);
 
 interface JobRow {
   job_id: string; account_id: string | null; chat_type: ReplyConversationKey['chatType'] | null; chat_id: string | null;
@@ -101,7 +101,7 @@ interface StatusProjectionRow {
 
 /** The job's owner key: the chat for LINE jobs, the shared room for UI jobs (migration 040 CHECK keeps these in step). */
 function jobOwner(row: { source_type: AgentJobSourceType; account_id: string | null; chat_type: ReplyConversationKey['chatType'] | null; chat_id: string | null }):
-  { sourceType: 'line' } & ReplyConversationKey | { sourceType: 'ui' } & AgentRoomKey | { sourceType: 'schedule' } & AgentScheduleQueueKey | { sourceType: 'task' } & AgentTaskQueueKey | { sourceType: 'worker' } & AgentWorkerQueueKey {
+  { sourceType: 'line' } & ReplyConversationKey | { sourceType: 'call' } & ReplyConversationKey | { sourceType: 'ui' } & AgentRoomKey | { sourceType: 'schedule' } & AgentScheduleQueueKey | { sourceType: 'task' } & AgentTaskQueueKey | { sourceType: 'worker' } & AgentWorkerQueueKey {
   if (row.source_type === 'schedule') return { sourceType: 'schedule', ...AGENT_SCHEDULE_QUEUE_KEY };
   if (row.source_type === 'task') return { sourceType: 'task', ...AGENT_TASK_QUEUE_KEY };
   // A worker job has its own queue and never maps to the UI room.
@@ -109,7 +109,7 @@ function jobOwner(row: { source_type: AgentJobSourceType; account_id: string | n
   if (row.source_type === 'ui' || row.account_id === null || row.chat_type === null || row.chat_id === null) {
     return { sourceType: 'ui', ...AGENT_ROOM_KEY };
   }
-  return { sourceType: 'line', accountId: row.account_id, chatType: row.chat_type, chatId: row.chat_id };
+  return { sourceType: row.source_type === 'call' ? 'call' : 'line', accountId: row.account_id, chatType: row.chat_type, chatId: row.chat_id };
 }
 
 /** The first line of the prompt of a restart continuation job (AgentRepository.enqueueRestartContinuation). */
@@ -430,7 +430,7 @@ export const queuedConversationDiscoverySql = `SELECT head.account_id, head.chat
         AND NOT EXISTS (
           SELECT 1 FROM agent_jobs running
           WHERE running.account_id = j.account_id AND running.chat_type = j.chat_type
-            AND running.chat_id = j.chat_id AND running.status = 'running'
+            AND running.chat_id = j.chat_id AND running.status = 'running' AND running.source_type <> 'call'
         )
         -- The admin's direct chat shares its provider session with the room: wait while a room job runs.
         AND NOT (j.chat_type = 'direct'
@@ -1451,7 +1451,7 @@ export class AgentRepository {
                WHERE a.account_id = j.account_id AND a.mode = 'ACTIVE_CONTROL'
                  AND c.singleton = true AND c.control_epoch = j.creation_epoch
              )
-             AND NOT EXISTS (SELECT 1 FROM agent_jobs running WHERE running.account_id = j.account_id AND running.chat_type = j.chat_type AND running.chat_id = j.chat_id AND running.status = 'running')
+             AND NOT EXISTS (SELECT 1 FROM agent_jobs running WHERE running.account_id = j.account_id AND running.chat_type = j.chat_type AND running.chat_id = j.chat_id AND running.status = 'running' AND running.source_type <> 'call')
              AND (NOT $4::boolean OR NOT EXISTS (SELECT 1 FROM agent_jobs ui_running WHERE ui_running.source_type = 'ui' AND ui_running.status = 'running'))
            ORDER BY j.queue_position FOR UPDATE SKIP LOCKED LIMIT 1`,
           [key.accountId, key.chatType, key.chatId, sharesWithRoom],

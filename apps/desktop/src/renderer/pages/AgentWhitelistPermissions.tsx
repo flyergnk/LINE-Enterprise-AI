@@ -18,6 +18,7 @@ const PERMISSION_COPY = {
   'agent.local_tools': 'permissionLocalTools',
   'project_folder.read': 'permissionProjectFolderRead',
   'project_folder.write': 'permissionProjectFolderWrite',
+  'call.answer': 'permissionCallAnswer',
 } as const satisfies Record<AgentPermissionId, string>;
 
 export function errorOf(result: IpcResult, safeErrorText: ReturnType<typeof useSafeErrorText>): { code: string; message: string } | null {
@@ -42,7 +43,7 @@ function Segmented<V extends string>({ label, value, disabled, options, onSelect
 export type WhitelistFixedChat = { chatType: 'direct' | 'group' | 'room'; chatId: string };
 
 /**
- * The whitelist permission rows (7 capabilities, each deny / system default / allow) with their load, save and version checks.
+ * The whitelist permission rows (8 capabilities, each deny / system default / allow) with their load, save and version checks.
  * Settings renders it as a card with a group or direct scope selector. The chat settings dialog passes `fixedChat`
  * and renders it without the card, the scope selector and the group selector.
  * `notWhitelistedText` is shown for a fixed direct chat whose person is not on the whitelist.
@@ -303,7 +304,8 @@ export function AgentWhitelistPermissions({ api, accountId, fixedChat, notWhitel
         onSelect={(next) => void saveGroupAdmin(next === 'ALLOW', groupAdmin?.version ?? 0)}
         options={[{ value: 'DENY', text: desktopText('deny129'), tone: 'deny' }, { value: 'ALLOW', text: desktopText('allow130'), tone: 'allow' }]} />
     </li>}
-    {catalog.map((entry) => {
+    {/* The call answer has effect only for a 1:1 call: a group or room scope does not list it. */}
+    {catalog.filter((entry) => entry.id !== 'call.answer' || effectiveScopeMode === 'direct').map((entry) => {
       const copyKey = PERMISSION_COPY[entry.id];
       const label = desktopText(copyKey);
       const description = desktopText(`${copyKey}Description`);

@@ -24,8 +24,9 @@ const CAP_FOOTER = '回覆編號切換 是／否，可一次多選（如 1 3 或
 /** The capability list of 劉禹玹 in HA; `values` are the six 是/否 marks in order. */
 const capList = (values: string[], scope = 'HA', prefix = '', admin = '否') => `${prefix}劉禹玹（${scope}）目前的權限：\n${[
   '查詢本聊天室紀錄', '查詢所有聊天室紀錄', '讀取本聊天室資料夾', '寫入本聊天室資料夾', '讀取專案資料夾', '寫入專案資料夾',
-  ...(scope === '個人' ? [] : ['群組管理者'])]
-  .map((name, index) => `${index + 1}. ${name} [${index === 6 ? admin : values[index]}]`).join('\n')}\n${CAP_FOOTER}`;
+  // 接聽語音通話 has effect in a direct chat only; a group lists 群組管理者 instead.
+  ...(scope === '個人' ? ['接聽語音通話'] : ['群組管理者'])]
+  .map((name, index) => `${index + 1}. ${name} [${index === 6 && scope !== '個人' ? admin : values[index]}]`).join('\n')}\n${CAP_FOOTER}`;
 const CAP_DEFAULT = ['是', '否', '是', '是', '是', '否'];
 const CONFLICT = '權限已變更，請重新輸入 /權限';
 const FAILURE = '權限變更失敗，請稍後再試';
@@ -304,7 +305,7 @@ describe('PermissionCommandService', () => {
     personal.repository.state.rules.push({ subject: { kind: 'USER', mid: 'u-alice' }, chatType: 'direct', chatId: 'u-alice', permission: 'chat_folder.read', effect: 'DENY', version: 3 });
     await personal.say('/權限');
     expect(await personal.say('4')).toBe(true);
-    expect(personal.replies().at(-1)).toBe(capList(['是', '否', '否', '是', '是', '否'], '個人'));
+    expect(personal.replies().at(-1)).toBe(capList(['是', '否', '否', '是', '是', '否', '否'], '個人'));
   });
 
   it('toggles 否 to ALLOW and 是 to DENY for the chosen subject, then sends the updated list', async () => {
@@ -377,6 +378,7 @@ describe('PermissionCommandService', () => {
     const on = setup();
     await on.say('/權限'); await on.say('2'); await on.say('1');
     expect(on.replies().at(-1)).toContain('7. 群組管理者 [否]');
+    expect(on.replies().at(-1)).not.toContain('接聽語音通話');
     expect(await on.say('7')).toBe(true);
     expect(on.replies().at(-1)).toBe('要開啟「群組管理者」嗎？這會放寬 Agent 權限（同一次選擇的其他項目會一併套用）。\n回覆 y 確認／n 取消（2 分鐘內有效）');
     expect(on.repository.adminWrites).toEqual([]);
@@ -391,8 +393,8 @@ describe('PermissionCommandService', () => {
     const personal = setup();
     await personal.say('/權限'); await personal.say('4');
     expect(personal.replies().at(-1)).not.toContain('群組管理者');
-    await personal.say('7');
-    expect(personal.replies().at(-1)).toBe('看不懂「7」。請回覆 1–6 的數字，例如 2 或 2,3；回覆 0 結束。');
+    await personal.say('8');
+    expect(personal.replies().at(-1)).toBe('看不懂「8」。請回覆 1–7 的數字，例如 2 或 2,3；回覆 0 結束。');
     expect(personal.repository.adminWrites).toEqual([]);
     // The row changed after the list was shown.
     const stale = setup();

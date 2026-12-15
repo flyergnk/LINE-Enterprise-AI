@@ -71,9 +71,10 @@ export type SettingChange =
   | { kind: 'voice_openai_model'; from: 'mini' | 'full'; to: 'mini' | 'full' }
   | { kind: 'voice_local_model'; from: 'small' | 'medium' | 'turbo'; to: 'small' | 'medium' | 'turbo' }
   | { kind: 'voice_tts_voice' }
+  | { kind: 'voice_whisper_backend'; from: 'gpu' | 'cpu'; to: 'gpu' | 'cpu' }
   | { kind: 'voice_key'; to: 'saved' | 'cleared' }
   /** `{ fail }` holds a short reason (`timeout`, `refused`, `hash`, `extract` or `other`); the other events have none. */
-  | { kind: 'voice_download'; item: 'program' | 'small' | 'medium' | 'turbo';
+  | { kind: 'voice_download'; item: 'program' | 'cuda' | 'small' | 'medium' | 'turbo';
     event: 'started' | 'done' | 'cancelled' | 'removed' | { fail: string } };
 
 /**

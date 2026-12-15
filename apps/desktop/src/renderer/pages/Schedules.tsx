@@ -81,6 +81,9 @@ export function Schedules({ api, defaultProvider, providers, accounts, headingRe
   const [editing, setEditing] = useState<AgentSchedule | 'new' | null>(null);
   const [deleting, setDeleting] = useState<AgentSchedule | null>(null);
   const [deleteError, setDeleteError] = useState('');
+  const [runningNow, setRunningNow] = useState<AgentSchedule | null>(null);
+  const [runNowError, setRunNowError] = useState('');
+  const [runNowBusy, setRunNowBusy] = useState<ReadonlySet<string>>(new Set());
   const [replyView, setReplyView] = useState<{ content: string } | null>(null);
   const [busyReplies, setBusyReplies] = useState<ReadonlySet<string>>(new Set());
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set());
@@ -182,6 +185,24 @@ export function Schedules({ api, defaultProvider, providers, accounts, headingRe
     finally { setBusyIds((current) => { const next = new Set(current); next.delete(target.scheduleId); return next; }); }
   }
 
+  async function confirmRunNow() {
+    const target = runningNow;
+    if (!target || !api.agentScheduleRunNow || runNowBusy.has(target.scheduleId)) return;
+    setRunNowBusy((current) => new Set(current).add(target.scheduleId)); setRunNowError('');
+    try {
+      const result = await api.agentScheduleRunNow(target.scheduleId);
+      if (result.type === 'error') {
+        setRunNowError(result.code === 'SCHEDULE_RUN_ACTIVE' ? text('errRunActive') : result.code === 'SCHEDULE_AGENT_NOT_LOGGED_IN' ? text('errAgentNotLoggedIn')
+          : errorMessage(result, 'errRunNowFailed'));
+        return;
+      }
+      setRunningNow(null); restoreFocus();
+      notify(text('runNowStarted', { arg0: target.title }));
+      void load();
+    } catch { setRunNowError(text('errRunNowFailed')); }
+    finally { setRunNowBusy((current) => { const next = new Set(current); next.delete(target.scheduleId); return next; }); }
+  }
+
   const outcomeText = (outcome: AgentScheduleRunOutcome) => text(OUTCOME_KEYS[outcome]);
   const outcomeDot = (outcome: AgentScheduleRunOutcome) => outcome === 'submitted' || outcome === 'sent' || outcome === 'notified' ? 'ready' : outcome === 'failed' || outcome === 'send_failed' ? 'stopped' : '';
 
@@ -241,6 +262,8 @@ export function Schedules({ api, defaultProvider, providers, accounts, headingRe
       onClick={(event) => { const button = event.currentTarget.querySelector<HTMLElement>('button.schedule-name-button'); if (button) openEditor(schedule, button); }}>
       <td><div className="schedule-title-line">
         <button type="button" className="schedule-name-button" title={schedule.title} aria-label={text('editSchedule', { arg0: schedule.title })}>{schedule.title}</button>
+        <button type="button" className="schedule-link" disabled={runNowBusy.has(schedule.scheduleId) || schedule.lastOutcome === 'submitting'}
+          onClick={(event) => { event.stopPropagation(); trigger.current = event.currentTarget; setRunNowError(''); setRunningNow(schedule); }}>{text('runNow')}</button>
       </div>
       <div className="schedule-badge-line">
         <span className="badge">{text(TASK_KEYS[schedule.task.type])}</span>
@@ -323,6 +346,18 @@ export function Schedules({ api, defaultProvider, providers, accounts, headingRe
         <div className="modal-actions">
           <button type="button" ref={bulkCancel} disabled={bulkBusy} onClick={() => { setBulkDeleting(false); restoreFocus(); }}>{text('cancel')}</button>
           <button type="button" className="primary schedule-danger" disabled={bulkBusy || archivedRows.length === 0} onClick={() => void confirmBulkDelete()}>{text('remove')}</button>
+        </div>
+      </section>
+    </div>}
+    {runningNow && <div className="modal-scrim" onMouseDown={(event) => { if (event.target === event.currentTarget && !runNowBusy.size) { setRunningNow(null); restoreFocus(); } }}>
+      <section className="modal" role="alertdialog" aria-modal="true" aria-labelledby="schedule-run-now-title" aria-describedby="schedule-run-now-body"
+        onKeyDown={(event) => { if (event.key === 'Escape' && !runNowBusy.size) { setRunningNow(null); restoreFocus(); } }}>
+        <h2 id="schedule-run-now-title">{text('runNowTitle')}</h2>
+        <p id="schedule-run-now-body">{text('runNowBody', { arg0: runningNow.title })}</p>
+        <p role="alert" className="schedule-error">{runNowError}</p>
+        <div className="modal-actions">
+          <button type="button" onClick={() => { setRunningNow(null); restoreFocus(); }}>{text('cancel')}</button>
+          <button type="button" className="primary" disabled={runNowBusy.has(runningNow.scheduleId)} onClick={() => void confirmRunNow()}>{text('runNowConfirm')}</button>
         </div>
       </section>
     </div>}

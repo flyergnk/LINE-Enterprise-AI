@@ -17,7 +17,7 @@ describe('synthetic encrypted EDB/WAL private snapshot', () => {
     fixtureRoot = await mkdtemp(path.join(os.tmpdir(), 'linejs-private-snapshot-'));
     const fixtureExe = execFileSync(process.execPath, [path.join(desktopRoot, 'scripts', 'build-js-external-reader-fixtures.mjs'), fixtureRoot], { encoding: 'utf8' }).trim();
     snapshotHarness = path.join(fixtureRoot, 'SnapshotFixtureHarness.exe');
-    databasePath = path.join(fixtureRoot, 'LINE', 'Data', 'db', 'messages.edb');
+    databasePath = path.join(fixtureRoot, 'LINE', 'Data', 'db', 'qw00112233445566778899aabbccdd.edb');
     fixtureWriter = spawn(fixtureExe, ['--snapshot-hold', fixtureRoot], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     await expectLine(fixtureWriter, 'READY', 8_000);
   });

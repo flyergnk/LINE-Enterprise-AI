@@ -1967,8 +1967,9 @@ export class AgentService {
       let replyFilesWorkspace: string | null = null;
       /** The key, plan and epoch of a resident schedule run; set when the run starts on the resident process. */
       let scheduleResident: { key: string; scheduleId: string; epoch: number; restartHours: number } | null = null;
-      const source: AgentRunRequest['source'] = job.sourceType === 'line'
-        ? { type: 'line', accountId: job.accountId, chatType: job.chatType, chatId: job.chatId, messageId: job.sourceMessageId! }
+      // A call job is never claimed by the queue; the branch keeps the type total.
+      const source: AgentRunRequest['source'] = job.sourceType === 'line' || job.sourceType === 'call'
+        ? { type: 'line', accountId: job.accountId, chatType: job.chatType, chatId: job.chatId, messageId: job.sourceMessageId ?? `call:${job.jobId}` }
         : { type: job.sourceType, requestId: job.sourceRequestId! };
       // A task run: the task, its dedicated provider session (read before the turn) and the task rows. Other jobs leave these unset.
       const taskId = job.sourceType === 'task' ? job.taskId ?? null : null;
@@ -2339,7 +2340,7 @@ ${scheduleContext}` : request.prompt;
 ${scheduleContext}` : request.prompt;
               const identityLines = [identityBlock, requesterLine, speakerBlockOf(identityView, true)].filter((line): line is string => !!line).join('\n') || null;
               // The wrapping of the job text (skill, output channel, identity). A REPLAN generation wraps its own text the same way.
-              wrapVisible = (text) => withMcpSkill(skill, withOutputChannel(withIdentityBlock(historyEligible ? withAgentRoomHistoryHint(text) : text, identityLines), job.sourceType));
+              wrapVisible = (text) => withMcpSkill(skill, withOutputChannel(withIdentityBlock(historyEligible ? withAgentRoomHistoryHint(text) : text, identityLines), job.sourceType === 'call' ? 'line' : job.sourceType));
               if (job.provider === 'agy' && (job.sourceType === 'line' || job.sourceType === 'ui')) {
                 // AGY gets the parts that a resident Claude job puts in its system prompt through the AGY system prompt; the prompt keeps the turn lines.
                 const split = buildResidentPrompt({ sourceType: job.sourceType, skill, mcp: true, historyEligible, identity: identityView, visiblePrompt: '',

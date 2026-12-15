@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { lockAndCheckAgentAuthorization, lockAndCheckFreeMode } from './agent-authorization.js';
 import { findSharedAdminChat, type SharedAdminChat } from './agent-repository.js';
-import { FREE_MODE_MEMBER_ID, allPermissions, findPrimaryAdminUser, isGroupAdmin, resolveLinkedChats, resolveUserPermissions, type JobPrincipal } from './agent-permissions.js';
+import { FREE_MODE_MEMBER_ID, allPermissions, findPrimaryAdminSender, findPrimaryAdminUser, isGroupAdmin, resolveLinkedChats, resolveUserPermissions, type JobPrincipal } from './agent-permissions.js';
 import { parseRoleScope, type ProductRole } from './managed-mcp-scopes.js';
 import { resolveAccountRefs } from './account-ref.js';
 import { resolveAgentMemoryActor, type AgentMemoryActor } from './agent-memory-actor.js';
@@ -22,18 +22,57 @@ export type McpErrorCode =
   | 'RATE_LIMITED'
   | 'CONTROL_CHANGED'
   | 'APPROVAL_REQUIRED'
-  | 'INVALID_INPUT';
+  | 'INVALID_INPUT'
+  /** PostgreSQL lock_timeout (55P03) on every attempt: an expected busy result. The client may retry. */
+  | 'MCP_BUSY_LOCK_TIMEOUT'
+  /** PostgreSQL lock_timeout (55P03) after a tool body that can have an effect outside the database started. Not retryable; the outcome is unknown. */
+  | 'MCP_LOCK_TIMEOUT_AFTER_EFFECT'
+  /** The request signal aborted (client disconnect, shutdown). Expected; it is not a failure and writes no failed audit row. */
+  | 'MCP_REQUEST_CANCELLED'
+  /** The database acquisition or transaction deadline of one MCP request passed, or the HTTP request deadline aborted the call. */
+  | 'MCP_REQUEST_TIMEOUT';
+
+/**
+ * The read tools whose body reads the database only. Only these run again after a lock timeout that came after the body started.
+ * The other read tools (the chat resource tools) send a request to LINE through the worker, so their body runs once.
+ */
+const DATABASE_ONLY_READ_TOOLS: ReadonlySet<string> = new Set(['list_targets', 'query_target_messages', 'query_target_messages_by_time', 'list_active_chats']);
+/** The HTTP request deadline of the MCP server (MCP_REQUEST_TIMEOUT_MS). The retries stay inside it. */
+const MCP_REQUEST_BUDGET_MS = 5_000;
+/** Time that one more attempt needs: lock_timeout 1000 ms plus margin for the statements and the commit. */
+const MCP_ATTEMPT_MARGIN_MS = 1_500;
+
+/** PostgreSQL SQLSTATE of a lock_timeout. */
+const LOCK_NOT_AVAILABLE = '55P03';
+/** Server-side retries of a transaction that hit a lock timeout, and the wait before each retry. */
+const MCP_LOCK_RETRY_DELAYS_MS: readonly number[] = [200, 500];
+
+/** True for a PostgreSQL lock timeout, also when it is the cause of a wrapped error. */
+export function isLockTimeoutError(error: unknown): boolean {
+  for (let current: unknown = error, depth = 0; current && typeof current === 'object' && depth < 4; depth += 1) {
+    if ((current as { code?: unknown }).code === LOCK_NOT_AVAILABLE) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
 
 export class McpDomainError extends Error {
+  /** Only for MCP_REQUEST_CANCELLED: true when the cancel came after a tool body with a possible effect started, or after COMMIT. */
+  public readonly afterEffect: boolean;
   constructor(
     public readonly code: McpErrorCode,
     message: string,
-    options?: { cause?: unknown },
+    options?: { cause?: unknown; afterEffect?: boolean },
   ) {
-    super(message, options);
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'McpDomainError';
+    this.afterEffect = options?.afterEffect === true;
   }
 }
+
+/** The typed error of an aborted MCP request. `afterEffect` is true when the outcome of the call is unknown. */
+export const mcpRequestCancelled = (afterEffect = false): McpDomainError =>
+  new McpDomainError('MCP_REQUEST_CANCELLED', 'MCP request cancelled.', { afterEffect });
 
 /**
  * Only the Primary Admin's LINE jobs, the desktop operator's Agent room jobs and the operator's scheduled runs may send to LINE;
@@ -210,11 +249,52 @@ export class McpTokenRepository {
   private readonly auditJobs = new WeakMap<object, string>();
   constructor(private readonly pool: Pool) {}
 
-  private async withMcpTransaction<T>(signal: AbortSignal | undefined, operation: (client: PoolClient) => Promise<T>): Promise<T> {
-    if (signal?.aborted) throw new Error('MCP request cancelled');
+  /**
+   * One MCP transaction with `lock_timeout = 1000ms`. A lock timeout (55P03) rolled the whole transaction back, so the transaction runs again
+   * (2 retries, 200 ms and 500 ms apart) while `canRerun()` is true and one more attempt fits in the HTTP request deadline. `canRerun`
+   * turns false when a tool body that must run once has started. A cancelled call throws the cancel error, never a busy result.
+   * When no more attempt runs, `effectFree()` decides the result: true (no tool body started, or a read tool) gives the retryable
+   * McpDomainError MCP_BUSY_LOCK_TIMEOUT; false (a body that can have an effect started) gives MCP_LOCK_TIMEOUT_AFTER_EFFECT, not
+   * retryable, outcome unknown.
+   */
+  private async withMcpTransaction<T>(signal: AbortSignal | undefined, operation: (client: PoolClient) => Promise<T>,
+    canRerun: () => boolean = () => true, effectFree: () => boolean = canRerun): Promise<T> {
+    const startedAt = Date.now();
+    for (let attempt = 0; ; attempt += 1) {
+      try { return await this.runMcpTransaction(signal, operation); }
+      catch (error) {
+        // A cancel after a tool body with a possible effect started has an unknown outcome: the typed error carries the flag.
+        if (error instanceof McpDomainError && error.code === 'MCP_REQUEST_CANCELLED' && !error.afterEffect && !effectFree()) throw mcpRequestCancelled(true);
+        // The same for a deadline: after a tool body with a possible effect started, the outcome is unknown and a retry is not safe.
+        if (error instanceof McpDomainError && error.code === 'MCP_REQUEST_TIMEOUT' && !error.afterEffect && !effectFree()) {
+          throw new McpDomainError('MCP_REQUEST_TIMEOUT', error.message, { afterEffect: true });
+        }
+        if (!isLockTimeoutError(error)) throw error;
+        if (signal?.aborted) throw mcpRequestCancelled();
+        const delay = MCP_LOCK_RETRY_DELAYS_MS[attempt];
+        const fits = delay !== undefined && Date.now() - startedAt + delay + MCP_ATTEMPT_MARGIN_MS <= MCP_REQUEST_BUDGET_MS;
+        if (delay === undefined || !fits || !canRerun()) {
+          throw effectFree()
+            ? new McpDomainError('MCP_BUSY_LOCK_TIMEOUT', 'The database is busy. Retry the MCP call shortly.', { cause: error })
+            : new McpDomainError('MCP_LOCK_TIMEOUT_AFTER_EFFECT', 'The database was busy after the tool started. The outcome is unknown.', { cause: error });
+        }
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => { signal?.removeEventListener('abort', done); resolve(); }, delay);
+          const done = () => { clearTimeout(timer); resolve(); };
+          signal?.addEventListener('abort', done, { once: true });
+        });
+      }
+    }
+  }
+
+  private async runMcpTransaction<T>(signal: AbortSignal | undefined, operation: (client: PoolClient) => Promise<T>): Promise<T> {
+    if (signal?.aborted) throw mcpRequestCancelled();
     let client: PoolClient | undefined;
     let released = false;
     let cancelled = false;
+    let timedOut = false;
+    const timeoutError = (afterEffect = false): McpDomainError =>
+      new McpDomainError('MCP_REQUEST_TIMEOUT', 'MCP database acquisition or transaction deadline exceeded.', { afterEffect });
     const release = (destroy = false) => {
       if (!client || released) return;
       released = true;
@@ -225,7 +305,7 @@ export class McpTokenRepository {
     const cancel = () => {
       cancelled = true;
       release(true);
-      rejectCancellation(new Error('MCP request cancelled'));
+      rejectCancellation(mcpRequestCancelled());
     };
     signal?.addEventListener('abort', cancel, { once: true });
 
@@ -250,23 +330,33 @@ export class McpTokenRepository {
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         cancelled = true;
+        timedOut = true;
         release(true);
-        reject(new Error('MCP database acquisition or transaction deadline exceeded'));
+        reject(timeoutError());
       }, 4_000);
     });
+    // A deadline is never a cancel: the deadline flag decides the typed error before the cancel flag does.
+    const checkStopped = (afterCommit = false): void => {
+      if (timedOut) throw timeoutError(afterCommit);
+      if (cancelled || signal?.aborted) throw mcpRequestCancelled();
+    };
     try {
       const connection = await Promise.race([acquisition, cancelledPromise, deadline]);
-      if (cancelled || signal?.aborted) throw new Error('MCP request cancelled');
+      checkStopped();
       await connection.query('BEGIN');
       await connection.query("SET LOCAL statement_timeout = '2000ms'");
       await connection.query("SET LOCAL lock_timeout = '1000ms'");
       const result = await operation(connection);
-      if (cancelled || signal?.aborted) throw new Error('MCP request cancelled');
+      checkStopped();
       await connection.query('COMMIT');
-      if (cancelled || signal?.aborted) throw new Error('MCP request cancelled');
+      // After COMMIT the effects are durable: a deadline here is never retryable.
+      checkStopped(true);
       return result;
     } catch (error) {
       if (!cancelled && client) await client.query('ROLLBACK').catch(() => undefined);
+      // The client was destroyed by the deadline or by the cancel: a database error raised after that gets the typed cause.
+      if (timedOut && !(error instanceof McpDomainError && error.code === 'MCP_REQUEST_TIMEOUT')) throw timeoutError();
+      if (cancelled && !(error instanceof McpDomainError)) throw mcpRequestCancelled();
       throw error;
     } finally {
       if (timer) clearTimeout(timer);
@@ -301,7 +391,21 @@ export class McpTokenRepository {
       toolScopes: McpInternalToolName[];
     }) => Promise<{ data: T; resultCount?: number }>;
   }): Promise<T> {
+    // A lock timeout runs the transaction again while the tool body has not started, or when the body reads the database only (the
+    // handshake calls and DATABASE_ONLY_READ_TOOLS). A body that sends a request to LINE or has an effect runs once.
+    // The result of a timeout after the body started is busy (retryable) only for a read tool; for any other tool the outcome is unknown.
+    const knownTool = input.toolName === null ? null : McpToolNameSchema.safeParse(input.toolName);
+    const readTool = input.toolName === null || (knownTool?.success === true && MCP_TOOL_EFFECTS[knownTool.data] === 'read');
+    const databaseOnlyRead = input.toolName === null || DATABASE_ONLY_READ_TOOLS.has(input.toolName);
+    let executeStarted = false;
+    // The rate limiter takes one token per MCP call: the first decision holds for every attempt.
+    let limiterDecision: boolean | undefined;
+    const limiter = input.rateLimiter;
+    if (limiter) input = { ...input, rateLimiter: () => (limiterDecision ??= limiter()) };
+    const innerExecute = input.execute;
+    input = { ...input, execute: (context) => { executeStarted = true; return innerExecute(context); } };
     return this.withMcpTransaction(input.signal, async (client) => {
+      executeStarted = false;
       const principalId = input.caller?.principalId ?? input.principalId ?? LOCAL_CLIENT_PRINCIPAL_ID;
       const callerTokenId = input.caller?.tokenId ?? null;
       const effectiveAccountScopes: readonly string[] = input.caller
@@ -425,7 +529,7 @@ export class McpTokenRepository {
       }
 
       return data;
-    });
+    }, () => !executeStarted || databaseOnlyRead, () => !executeStarted || readTool);
   }
 
   private async rejectInternal(client: PoolClient, toolName: McpInternalToolName | null, accountScopes: string[], message: string): Promise<never> {
@@ -461,7 +565,8 @@ export class McpTokenRepository {
       // A UI job of the shared Agent room has no account (NULL === NULL); a LINE job must match its account exactly,
       // and the DB CHECK guarantees a LINE job is never account-less.
       if (!row || row.status !== 'running' || Number(row.generation) !== initial.generation || row.account_id !== initial.accountId
-        || (row.source_type !== 'ui' && row.source_type !== 'line' && row.source_type !== 'schedule' && row.source_type !== 'task') || (row.source_type === 'line' && row.account_id === null)
+        || (row.source_type !== 'ui' && row.source_type !== 'line' && row.source_type !== 'call' && row.source_type !== 'schedule' && row.source_type !== 'task')
+        || ((row.source_type === 'line' || row.source_type === 'call') && row.account_id === null)
         || (row.source_type === 'task' && row.task_id === null)) {
         return this.rejectInternal(client, toolName, row?.account_id ? [row.account_id] : [], 'The Agent job is no longer authorized to use LINEJS MCP tools.');
       }
@@ -496,18 +601,22 @@ export class McpTokenRepository {
       chat_id: string;
       source_type: string;
       source_message_id: string | null;
+      source_sender_id: string | null;
       direct_friend_grant_id: string | null;
       direct_friend_grant_version: string | number | null;
       free_mode: boolean;
     }>(
-      `SELECT job_id, account_id, chat_type, chat_id, source_type, source_message_id, direct_friend_grant_id, direct_friend_grant_version,
+      `SELECT job_id, account_id, chat_type, chat_id, source_type, source_message_id, source_sender_id, direct_friend_grant_id, direct_friend_grant_version,
               free_mode
        FROM agent_jobs
        WHERE job_id = $1`,
       [context.jobId],
     );
     const job = jobResult.rows[0];
-    if (!job || job.source_type !== 'line' || !job.source_message_id) {
+    // A call job (an Agent account voice call) has no source message: its caller is the sender of the job row, and the rules are those of a
+    // direct-chat LINE job of that sender.
+    const isCallJob = job?.source_type === 'call';
+    if (!job || (isCallJob ? !job.source_sender_id || job.chat_type !== 'direct' : job.source_type !== 'line' || !job.source_message_id)) {
       return this.rejectInternal(client, toolName, [], 'Internal MCP archive queries are restricted to authorized LINE-origin Agent jobs and the local console UI.');
     }
     if (job.free_mode) {
@@ -529,7 +638,9 @@ export class McpTokenRepository {
         chatFolderScope: null,
       };
     }
-    const adminUserId = await findPrimaryAdminUser(client, job.account_id, job.source_message_id);
+    const adminUserId = isCallJob
+      ? await findPrimaryAdminSender(client, job.account_id, job.source_sender_id!, { chatType: job.chat_type, chatId: job.chat_id })
+      : await findPrimaryAdminUser(client, job.account_id, job.source_message_id!);
     if (adminUserId) {
       // History access: only the admin-direct chat the Agent room currently shares, re-derived on every call.
       const shared = includeHistory && job.chat_type === 'direct' ? await findSharedAdminChat(client) : null;
@@ -540,7 +651,7 @@ export class McpTokenRepository {
     // Whitelisted friend (1:1) or whitelisted group member: only while the stored grant still passes the same
     // predicate message admission uses; the effective permissions then decide the scope (current chat by default).
     if (job.direct_friend_grant_id !== null) {
-      const sender = (await client.query<{ sender_id: string }>(
+      const sender = isCallJob ? { sender_id: job.source_sender_id! } : (await client.query<{ sender_id: string }>(
         'SELECT sender_id FROM messages WHERE account_id = $1 AND message_id = $2', [job.account_id, job.source_message_id],
       )).rows[0];
       const stillAuthorized = !!sender && job.direct_friend_grant_id !== null && job.direct_friend_grant_version !== null
@@ -698,7 +809,7 @@ export class McpTokenRepository {
   private async jobChat(client: PoolClient, context: InternalAgentExecutionContext): Promise<ConversationKey | null> {
     if (context.sourceType !== 'job' && context.sourceType !== 'line') return null;
     const row = (await client.query<{ account_id: string; chat_type: ConversationKey['chatType']; chat_id: string }>(
-      "SELECT account_id, chat_type, chat_id FROM agent_jobs WHERE job_id = $1 AND source_type = 'line'", [context.jobId])).rows[0];
+      "SELECT account_id, chat_type, chat_id FROM agent_jobs WHERE job_id = $1 AND source_type IN ('line', 'call')", [context.jobId])).rows[0];
     return row ? { accountId: row.account_id, chatType: row.chat_type, chatId: row.chat_id } : null;
   }
 
@@ -776,7 +887,12 @@ export class McpTokenRepository {
       /** Download folder and chat notes tools only: the call was refused by the tool body; it is audited as AUTH_REJECTED with this disposition. */
       refused?: 'SCOPE_DENIED' | 'PERMISSION_DENIED' | 'INVALID_INPUT' }>;
   }): Promise<T> {
+    // A lock timeout runs the transaction again only while the tool body has not started: a tool body can have effects outside the database.
+    let executeStarted = false;
+    const innerExecute = input.execute;
+    input = { ...input, execute: (...args: Parameters<typeof innerExecute>) => { executeStarted = true; return innerExecute(...args); } };
     return this.withMcpTransaction(input.signal, async (client) => {
+      executeStarted = false;
       // Every audit row of this call names the job (the restart rule reads it).
       if ('jobId' in input.context) this.auditJobs.set(client, input.context.jobId);
 
@@ -1161,7 +1277,7 @@ export class McpTokenRepository {
           return refuse('PERMISSION_DENIED', 'This Agent job does not have permission to use this tool.');
         } else {
           const own = (await client.query<{ account_id: string; chat_type: ConversationKey['chatType']; chat_id: string }>(
-            "SELECT account_id, chat_type, chat_id FROM agent_jobs WHERE job_id = $1 AND source_type = 'line'", [input.context.jobId])).rows[0];
+            "SELECT account_id, chat_type, chat_id FROM agent_jobs WHERE job_id = $1 AND source_type IN ('line', 'call')", [input.context.jobId])).rows[0];
           if (!own || (own.chat_type !== 'direct' && own.chat_type !== 'group' && own.chat_type !== 'room' && own.chat_type !== 'community')) {
             return refuse('PERMISSION_DENIED', 'This Agent job does not have permission to use this tool.');
           }
@@ -1398,7 +1514,7 @@ export class McpTokenRepository {
       });
 
       return data;
-    });
+    }, () => !executeStarted, () => !executeStarted);
   }
 
   async recordAudit(entry: {

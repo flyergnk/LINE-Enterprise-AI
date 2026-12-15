@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { mcpRequestCancelled } from '@line-agent/database';
 
 export const INTERNAL_MCP_TOKEN_PREFIX = 'li_job_';
 /** Most capability slots: 4 one-shot jobs (2 main, 1 task, 1 non-resident schedule), 5 chat residents, and 5 resident schedules (AGENT_SCHEDULE_MAX_RESIDENT). */
@@ -154,7 +155,7 @@ export class InternalMcpCapabilityRegistry {
     slot.current = null;
     const slotKey = this.slotByDigest.get(slot.digest);
     if (slotKey !== undefined && this.slotByJob.get(current.jobId) === slotKey) this.slotByJob.delete(current.jobId);
-    current.controller.abort(new Error('Internal MCP capability released'));
+    current.controller.abort(mcpRequestCancelled());
   }
 
   private findSlot(token: string): Slot | null {

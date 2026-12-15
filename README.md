@@ -26,7 +26,7 @@
 </tr>
 </table>
 
-v1.0.581 · Official LINE control and calls on Windows (find chats, send, delete own messages, answer calls, stream call audio to Agents), a built-in call voice service with OpenAI and local routes, and a whitelist "Add" dialog in Settings. [v1.0.563 → v1.0.581 Release notes](docs/releases/v1.0.581.md) · [v1.0.563](docs/releases/v1.0.563.md)
+v1.0.597 · The Agent account can answer 1:1 voice calls (off by default), NVIDIA GPU speech recognition for the local voice route, more stable call audio, and a "Run now" button for schedules. [v1.0.581 → v1.0.597 Release notes](docs/releases/v1.0.597.md) · [v1.0.581](docs/releases/v1.0.581.md)
 
 ## Installation
 

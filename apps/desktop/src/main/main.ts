@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, screen, session, shell, Tray, utilityProcess } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, MessageChannelMain, nativeImage, net, Notification, protocol, screen, session, shell, Tray, utilityProcess } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
@@ -13,6 +13,7 @@ import { createForwardNotifier } from './services/forward-notifier.js';
 import { INTERNAL_MCP_NON_CHAT_SLOTS, MAX_INTERNAL_MCP_CAPABILITIES } from './services/internal-mcp-capabilities.js';
 import { createConnectedFacade, type OfficialSnapshotImporter } from './connected-facade.js';
 import { createUtilityWorkerGateway, MAX_UTILITY_WORKERS } from './utility-worker-gateway.js';
+import type { CallMainPort } from './services/agent-line-call/index.js';
 import { createReconnectSequence } from './services/reconnect-sequence.js';
 import { createDesktopLifecycle, parseDesktopCommand, routeSecondInstance, runSessionEndSteps, shutdownServices, type DesktopLifecycleFailure } from './desktop-lifecycle.js';
 import { createElectronPreviewPresenter } from './electron-preview-presenter.js';
@@ -368,6 +369,8 @@ async function initializeServices(): Promise<void> {
   const workers = createUtilityWorkerGateway({
     restartPolicy: { nextTry: (accountId) => reconnectSequence.nextTry(accountId) },
     trafficLogDir,
+    // One private channel for each Agent account call: the Opus packets of the call do not use the command and event channel.
+    createCallChannel: () => { const { port1, port2 } = new MessageChannelMain(); return { local: port1 as unknown as CallMainPort, remote: port2 }; },
     onDiagnostic: (diagnostic, accountId) => audit.failure(diagnostic, { ...(accountId ? { accountId } : {}) }),
     onIngestLatency: (report) => audit.observed(report.kind === 'main' ? 'line_ingest_slow_main' : 'line_ingest_slow_upstream',
       { initiator: 'worker', accountId: report.accountId, workerInstanceId: report.workerInstanceId, latency: report.latency }),
@@ -454,7 +457,7 @@ async function initializeServices(): Promise<void> {
       clearNotice: () => restartNotices.clear(),
       discardNotice: () => restartNotices.discard(),
     },
-    mcpLocalClientAppPath: app.getAppPath(), mcpLocalClientPackaged: app.isPackaged,
+    mcpLocalClientAppPath: app.getAppPath(), mcpLocalClientPackaged: app.isPackaged, lineWorkerEntry: workerEntry,
     // The same protected folder list as the AGY file tools: user data, the data root of the bootstrap, the install and resource folders.
     officialLineProtectedRoots: [...agyProtectedDirectories,
       ...((process.env.ProgramData ?? process.env.PROGRAMDATA) ? [path.join((process.env.ProgramData ?? process.env.PROGRAMDATA) as string, 'LineAgentAssistant')] : [])],

@@ -67,19 +67,35 @@ internal static class OfficialSourceInventoryHarness {
       this.physical = physical; this.root = root; this.scenario = scenario; this.realProcessId = realProcessId;
     }
     public string[] EnumerateDatabaseFiles(string directory) {
+      // "multi-nonprofile" and "multi-limit-env" hand every .edb file of the folder to Inspect without the physical
+      // filter, so the filter and the entry limit inside Inspect are exercised on their own.
+      if (scenario == "multi-nonprofile" || scenario == "multi-limit-env")
+        return Directory.GetFiles(directory, "*.edb", SearchOption.TopDirectoryOnly);
       string[] files = physical.EnumerateDatabaseFiles(directory);
       if (scenario == "zero") return new string[0];
-      if (scenario == "multiple" || scenario.StartsWith("multi-", StringComparison.Ordinal))
-        return new string[] { Path.Combine(directory, "messages.edb"), Path.Combine(directory, "second.edb") };
+      if (scenario == "multiple" || scenario == "multi-second-newer" || scenario == "multi-first-newer" || scenario == "multi-wal-newer")
+        return new string[] { Path.Combine(directory, MainDatabaseName), Path.Combine(directory, SecondDatabaseName) };
       return files;
     }
+    internal const string MainDatabaseName = "qw00112233445566778899aabbccdd.edb";
+    internal const string SecondDatabaseName = "qwffeeddccbbaa998877665544332211.edb";
     // Fabricated last-write times per scenario so selection never depends on the test's wall clock.
     static long? ScenarioTicks(string scenario, string fileName) {
       switch (scenario) {
         case "multiple": return 5000;
-        case "multi-second-newer": return fileName == "second.edb" ? 2000 : fileName == "messages.edb" ? 1000 : 500;
-        case "multi-first-newer": return fileName == "messages.edb" ? 2000 : fileName == "second.edb" ? 1000 : 500;
-        case "multi-wal-newer": return fileName == "messages.edb-wal" ? 3000 : fileName == "second.edb" ? 2000 : 1000;
+        case "multi-second-newer": return fileName == SecondDatabaseName ? 2000 : fileName == MainDatabaseName ? 1000 : 500;
+        case "multi-first-newer": return fileName == MainDatabaseName ? 2000 : fileName == SecondDatabaseName ? 1000 : 500;
+        case "multi-wal-newer": return fileName == MainDatabaseName + "-wal" ? 3000 : fileName == SecondDatabaseName ? 2000 : 1000;
+        case "multi-many":
+        case "multi-nonprofile":
+        case "multi-limit-ok":
+        case "multi-limit":
+        case "multi-limit-env": {
+          // A profile file is newer when its last four hex digits are higher; any other .edb file is newer than all of them.
+          string stem = fileName.EndsWith("-wal", StringComparison.Ordinal) ? fileName.Substring(0, fileName.Length - 4) : fileName;
+          if (!OfficialSourceInventory.IsProfileDatabaseName(stem)) return 9000000;
+          return 1000 + Convert.ToInt32(stem.Substring(stem.Length - 8, 4), 16);
+        }
         default: return null;
       }
     }
@@ -92,7 +108,7 @@ internal static class OfficialSourceInventoryHarness {
       if (info != null && PinnedBuild && String.Equals(Path.GetFileName(path), "LINE.exe", StringComparison.OrdinalIgnoreCase)) {
         info.Length = OfficialSourceInventory.SupportedBuildBytes;
       }
-      // The fixture writer holds messages.edb open without delete sharing, so a
+      // The fixture writer holds the main database open without delete sharing, so a
       // replacement after the scan starts is modelled as a new file identity.
       if (info != null && scenario == "scandbreplace" && scanStarted &&
           String.Equals(Path.GetExtension(path), ".edb", StringComparison.OrdinalIgnoreCase)) {
@@ -129,7 +145,7 @@ internal static class OfficialSourceInventoryHarness {
     }
     public int[] GetCandidateProcessIds() {
       if (realProcessId > 0) return new int[] { realProcessId };
-      string wal = Path.Combine(root, "LINE", "Data", "db", "messages.edb-wal");
+      string wal = Path.Combine(root, "LINE", "Data", "db", MainDatabaseName + "-wal");
       if (scenario == "walcreate") File.WriteAllBytes(wal, new byte[] { 1, 2, 3, 4 });
       if (scenario == "waldelete") File.Delete(wal);
       if (scenario == "walreplace") {
@@ -140,7 +156,7 @@ internal static class OfficialSourceInventoryHarness {
       }
       if (scenario == "replace" && !replacementApplied) {
         replacementApplied = true;
-        string database = Path.Combine(root, "LINE", "Data", "db", "messages.edb");
+        string database = Path.Combine(root, "LINE", "Data", "db", MainDatabaseName);
         string replacement = database + ".replacement";
         File.WriteAllBytes(replacement, File.ReadAllBytes(database));
         File.Delete(database);
@@ -178,7 +194,7 @@ internal static class OfficialSourceInventoryHarness {
       // SQLite ignores) and the database write time moves, while the database
       // file itself (FileId) stays the same. Scan scenarios run only under
       // OfficialSourceInventoryBridgeHarness, whose root is the LINE directory.
-      string database = Path.Combine(root, "Data", "db", "messages.edb");
+      string database = Path.Combine(root, "Data", "db", MainDatabaseName);
       using (FileStream stream = new FileStream(database + "-wal", FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
         stream.WriteByte(0);
       File.SetLastWriteTimeUtc(database, File.GetLastWriteTimeUtc(database).AddSeconds(5));

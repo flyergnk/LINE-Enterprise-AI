@@ -199,8 +199,27 @@ internal static class OfficialSourceInventory {
   internal const string SupportedBuildSha256 = "893d899f3b39d9cef59752067166b7e72c6f7021e1841b24b617ab079cf8f2b1";
   const long MaxEdbBytes = 5L * 1024 * 1024 * 1024;
   const long MaxWalBytes = 512L * 1024 * 1024;
-  const int MaxEdbCandidates = 8;
+  // Upper bound on the .edb directory entries that one inventory looks at. It only guards against a hostile or
+  // broken folder; it is not a limit on the number of accounts.
+  internal const int MaxDatabaseEntries = 256;
   const int MaxLineProcesses = 16;
+
+  // A profile database is named 2 ASCII letters + 24 to 40 hex digits + ".edb" (case-insensitive); the real
+  // files have 30 hex digits. Every other .edb file (album_, chatStats_, keep_ names with "_", other lengths, and
+  // any file that a newer LINE build adds) is not a candidate and is not counted.
+  internal const int MinProfileHexDigits = 24, MaxProfileHexDigits = 40;
+  internal static bool IsProfileDatabaseName(string fileName) {
+    if (fileName == null || !fileName.EndsWith(".edb", StringComparison.OrdinalIgnoreCase)) return false;
+    int baseLength = fileName.Length - 4;
+    if (baseLength < 2 + MinProfileHexDigits || baseLength > 2 + MaxProfileHexDigits) return false;
+    for (int i = 0; i < baseLength; i++) {
+      char c = fileName[i];
+      bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+      bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+      if (i < 2 ? !letter : !hex) return false;
+    }
+    return true;
+  }
 
   // Legacy fixed-build gate: exactly one accepted identity, never a candidate.
   internal static OfficialSourceInventoryResult Inspect(string root, string buildVersion, int buildBytes, string buildSha256,
@@ -231,14 +250,11 @@ internal static class OfficialSourceInventory {
     string buildSha256 = build.Sha256;
 
     List<string> candidates = new List<string>();
+    int entryCount = 0;
     foreach (string path in environment.EnumerateDatabaseFiles(databaseDirectory)) {
-      string filename = Path.GetFileName(path);
-      string lower = filename.ToLowerInvariant();
-      if (!String.Equals(Path.GetExtension(filename), ".edb", StringComparison.OrdinalIgnoreCase) ||
-          lower.StartsWith("album", StringComparison.Ordinal) || lower.StartsWith("chatstats", StringComparison.Ordinal) ||
-          lower.StartsWith("keep", StringComparison.Ordinal)) continue;
+      if (++entryCount > MaxDatabaseEntries) throw new InvalidDataException("candidate_limit");
+      if (!IsProfileDatabaseName(Path.GetFileName(path))) continue;
       candidates.Add(Path.GetFullPath(path));
-      if (candidates.Count > MaxEdbCandidates) throw new InvalidDataException("candidate_limit");
     }
     if (candidates.Count == 0) throw new InvalidDataException("candidate_missing");
     int candidateCount = candidates.Count;
@@ -459,16 +475,16 @@ internal sealed class WindowsOfficialSourceInventoryEnvironment : IOfficialSourc
   const uint OpenExisting = 3, OpenReparsePoint = 0x00200000, FileAttributeDirectory = 0x10, FileAttributeReparsePoint = 0x400;
   const uint SnapshotProcess = 2, ProcessQueryLimitedInformation = 0x1000;
   const int ErrorNoMoreFiles = 18;
-  const int MaxDatabaseCandidates = 8, MaxMatchingProcesses = 16;
+  const int MaxMatchingProcesses = 16;
 
+  // Returns the profile databases (see IsProfileDatabaseName). More than MaxDatabaseEntries .edb entries in the
+  // folder is a hostile or broken folder: candidate_limit.
   public string[] EnumerateDatabaseFiles(string directory) {
     List<string> files = new List<string>();
+    int entryCount = 0;
     foreach (string path in Directory.EnumerateFiles(directory, "*.edb", SearchOption.TopDirectoryOnly)) {
-      string name = Path.GetFileName(path).ToLowerInvariant();
-      if (name.StartsWith("album", StringComparison.Ordinal) || name.StartsWith("chatstats", StringComparison.Ordinal) ||
-          name.StartsWith("keep", StringComparison.Ordinal)) continue;
-      files.Add(path);
-      if (files.Count > MaxDatabaseCandidates) throw new InvalidDataException("candidate_limit");
+      if (++entryCount > OfficialSourceInventory.MaxDatabaseEntries) throw new InvalidDataException("candidate_limit");
+      if (OfficialSourceInventory.IsProfileDatabaseName(Path.GetFileName(path))) files.Add(path);
     }
     return files.ToArray();
   }

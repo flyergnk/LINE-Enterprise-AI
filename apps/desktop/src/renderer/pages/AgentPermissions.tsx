@@ -2,6 +2,7 @@ import { generatedMessageText, useSafeErrorText, useLocaleFormatters, useDesktop
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentExecutionLevel, AgentExecutionPolicy, AgentToolAllowlistEntry, LineAccountSummary } from '@line-agent/contracts';
 import type { DesktopApi } from '../../preload/api.js';
+import { AgentCallSettings } from './AgentCallSettings.js';
 import { AgentWhitelistPermissions, errorOf, type PermissionMessage as Message } from './AgentWhitelistPermissions.js';
 
 const levelOrder: AgentExecutionLevel[] = ['read_only', 'workspace_write', 'trust', 'full'];
@@ -223,6 +224,8 @@ export function AgentPermissions({ api, accounts }: { api: DesktopApi; accounts:
         </section>
       </div>}
     </section>
+
+    <AgentCallSettings api={api} accountId={accountId} />
 
     <AgentWhitelistPermissions api={api} accountId={accountId} />
   </div>;

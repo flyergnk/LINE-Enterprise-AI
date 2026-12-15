@@ -28,7 +28,7 @@ import { VoiceService, type CallAgentDeps, type OpenAiVoiceKey, type VoiceServic
 export function callFailureDetail(slug: string, errorDetail: string | undefined, pattern: RegExp): string | undefined {
   const parts = slug.split(':');
   // The code part is never dropped: `official_line_call:<code>`, `official_line_call:media:<code>`, `official_line_call:action:<action>:<code>`.
-  const keep = parts[1] === 'action' ? 4 : parts[1] === 'media' || parts[1] === 'voice' ? 3 : 2;
+  const keep = parts[1] === 'action' ? 4 : parts[1] === 'media' || parts[1] === 'voice' || parts[1] === 'agent' ? 3 : 2;
   const prefixes: string[] = [];
   for (let count = parts.length; count >= Math.min(keep, parts.length); count -= 1) prefixes.push(parts.slice(0, count).join(':'));
   // First the slug and its shorter prefixes with the error detail; the error detail is dropped only when no such form fits.

@@ -52,7 +52,7 @@ import { ACP_BOT_TOOLS } from './mcp/definitions/acp-bot.js';
 
 import { McpRequestSlots } from './mcp/request-slots.js';
 import { FixedWindowRateLimiter, RATE_LIMIT_WINDOW_MS } from './mcp/rate-limit.js';
-import { mapErrorToJsonRpc, negotiateMcpProtocol, parseJsonRpcEnvelope } from './mcp/jsonrpc.js';
+import { mapErrorToJsonRpc, mcpCallLabel, negotiateMcpProtocol, parseJsonRpcEnvelope, type McpErrorContext } from './mcp/jsonrpc.js';
 import type { McpServiceOptions } from './mcp/options.js';
 import { createExternalToolTable, createInternalToolTable, runArchiveTool, runExternalTool, runInternalStagedTool, runInternalTool } from './mcp/dispatcher.js';
 import { externalChatNotesHandler } from './mcp/external/chat-notes.js';
@@ -75,6 +75,8 @@ import { codexAssistHandler } from './mcp/tools/codex-assist.js';
 import { officialLineDeleteMessageHandler, officialLineFindChatHandler, officialLineSendHandler } from './mcp/tools/official-line-control.js';
 import { officialLineCallHandler } from './mcp/tools/official-line-call.js';
 import { externalOfficialLineCallHandler } from './mcp/external/official-line-call.js';
+import { lineCallHandler } from './mcp/tools/line-call.js';
+import { externalLineCallHandler } from './mcp/external/line-call.js';
 import { externalOfficialLineDeleteMessageHandler, externalOfficialLineFindHandler, externalOfficialLineSendHandler } from './mcp/external/official-line-control.js';
 import { taskHandler } from './mcp/tools/task.js';
 import { deleteFilesHandler } from './mcp/tools/delete-files.js';
@@ -159,12 +161,12 @@ export class McpService {
     roomHistoryHandler, summaryGuideHandler, chatRulesHandler, notesHandler, todoHandler,
     forwardToSessionHandler, readMessageAttachmentHandler, codexAssistHandler, taskHandler, deleteFilesHandler, saveMessageAttachmentHandler, chatFolderHandler,
     sendHandler, replyPlanHandler, workerHandler, memoryHandler, scheduleHandler, mcpExtensionHandler, officialLineFindChatHandler, officialLineSendHandler,
-    officialLineDeleteMessageHandler, officialLineCallHandler,
+    officialLineDeleteMessageHandler, officialLineCallHandler, lineCallHandler,
   ]);
   private readonly externalTools = createExternalToolTable([
     externalChatNotesHandler, externalTodoListHandler, externalSendHandler, externalSessionsHandler, externalReadMessageAttachmentHandler, externalScheduleHandler,
     externalAcpBotsHandler, externalOfficialLineFindHandler, externalOfficialLineSendHandler,
-    externalOfficialLineDeleteMessageHandler, externalOfficialLineCallHandler,
+    externalOfficialLineDeleteMessageHandler, externalOfficialLineCallHandler, externalLineCallHandler,
   ]);
   readonly internalCapabilities: InternalMcpCapabilityRegistry;
 
@@ -516,9 +518,13 @@ export class McpService {
           },
         };
       } catch (error) {
-        return mapErrorToJsonRpc(id, error, this.options.onDiagnostic, diagnosticIdentity);
+        return mapErrorToJsonRpc(id, error, this.options.onDiagnostic, diagnosticIdentity, this.errorContext(mcpCallLabel(rpc.method, rpc.params), signal));
       }
-    }, parentSignal).catch((error) => mapErrorToJsonRpc(null, error, this.options.onDiagnostic, diagnosticIdentity));
+    }, parentSignal).catch((error) => {
+      const envelope = parseJsonRpcEnvelope(rawPayload);
+      return mapErrorToJsonRpc(null, error, this.options.onDiagnostic, diagnosticIdentity,
+        this.errorContext(envelope.ok ? mcpCallLabel(envelope.method, envelope.params) : 'envelope', parentSignal));
+    });
   }
 
   async handleInternalJsonRpc(
@@ -647,10 +653,16 @@ export class McpService {
       }
       return { httpStatus: 404, body: { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${rpc.method}` } } };
     } catch (error) {
-      return mapErrorToJsonRpc(id, error, this.options.onDiagnostic, { correlationId: crypto.randomUUID(), ...(capability.accountId ? { accountId: capability.accountId } : {}), jobId: capability.jobId });
+      return mapErrorToJsonRpc(id, error, this.options.onDiagnostic, { correlationId: crypto.randomUUID(), ...(capability.accountId ? { accountId: capability.accountId } : {}), jobId: capability.jobId },
+        this.errorContext(mcpCallLabel(rpc.method, rpc.params), signal));
     } finally {
       if (trackActivity) this.notifyToolActivity(capability.jobId, -1);
     }
+  }
+
+  private errorContext(label: string, requestSignal?: AbortSignal): McpErrorContext {
+    return { label, requestAborted: requestSignal?.aborted === true, ...(this.options.onBusy ? { onBusy: this.options.onBusy } : {}),
+      ...(this.options.onCancelledAfterEffect ? { onCancelledAfterEffect: this.options.onCancelledAfterEffect } : {}) };
   }
 
   private notifyToolActivity(jobId: string, delta: 1 | -1): void {

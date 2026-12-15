@@ -2087,7 +2087,10 @@ describe('operator console', () => {
     it.each([
       ['source_io_error', '無法讀取 LINE 目前登入的帳號，請確認 LINE 已開啟並登入。'],
       ['key_unavailable', '請先開啟 LINE 並登入主要管理者帳號，再啟動外部監控。'],
-      ['unsupported_build', '無法讀取 LINE 目前登入的帳號，請確認 LINE 已開啟並登入。'],
+      ['unsupported_build', '電腦版 LINE 的版本不受支援，請更新電腦版 LINE 後再試。'],
+      ['candidate_limit', '電腦版 LINE 的資料夾內帳號資料庫檔案太多，無法從中選出目前的帳號。這不是登入問題。'],
+      ['candidate_missing', '在電腦版 LINE 的資料夾找不到帳號資料庫，請開啟電腦版 LINE 並登入一次後再試。'],
+      ['process_ambiguous', '同時開啟了多個電腦版 LINE，請只保留一個。'],
     ])('shows the reader code %s on its own line under the unavailable official identity sentence', async (code, sentence) => {
       const api = fakeApi();
       api.previewExternalAdminBinding = vi.fn(async () => ({ type: 'error', requestId: 'x', ok: false,
@@ -2116,6 +2119,8 @@ describe('operator console', () => {
       ['key_unavailable', '請先開啟 LINE 並登入主要管理者帳號，再啟動外部監控。'],
       ['process_missing', '請先開啟 LINE 並登入主要管理者帳號，再啟動外部監控。'],
       ['candidate_ambiguous', 'LINE 有多個資料庫同時更新，請稍後再試。'],
+      ['candidate_limit', '電腦版 LINE 的資料夾內帳號資料庫檔案太多，無法從中選出目前的帳號。這不是登入問題。'],
+      ['candidate_missing', '在電腦版 LINE 的資料夾找不到帳號資料庫，請開啟電腦版 LINE 並登入一次後再試。'],
       ['reader_inventory_invalid', '外部監控中斷，請重新啟動外部監控。'],
       ['reader_inventory_shape_invalid', '外部監控中斷，請重新啟動外部監控。'],
     ])('shows the %s import failure as a Chinese sentence with the code only as small secondary text', (code, sentence) => {

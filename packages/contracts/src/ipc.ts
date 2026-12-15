@@ -61,6 +61,10 @@ import {
   OfficialLineControlSaveVoiceKeyResultSchema, OfficialLineControlSetVoiceSettingRequestSchema, OfficialLineControlSetVoiceSettingResultSchema,
   OfficialLineControlStartVoiceDownloadRequestSchema, OfficialLineControlStartVoiceDownloadResultSchema,
 } from './official-line-control.js';
+import {
+  AgentLineCallGetSettingsRequestSchema, AgentLineCallGetSettingsResultSchema, AgentLineCallSetEnabledRequestSchema, AgentLineCallSetEnabledResultSchema,
+  AgentLineCallSetGreetingRequestSchema, AgentLineCallSetGreetingResultSchema,
+} from './agent-line-call.js';
 import { ListCommunityMembersRequestSchema, ListCommunityMembersResultSchema, SetCommunityMemberGrantRequestSchema, SetCommunityMemberGrantResultSchema } from './community-grants.js';
 import { ProjectFolderBindInputSchema, ProjectFolderBindStatusSchema, ProjectFolderChatInputSchema, ProjectFolderEntrySchema, ProjectFolderUnbindInputSchema } from './project-folders.js';
 import {
@@ -345,6 +349,7 @@ export const IpcRequestSchema = z.discriminatedUnion('type', [
   RequestIdSchema.extend({ type: z.literal('createAgentSchedule'), schedule: AgentScheduleCreateInputSchema }),
   RequestIdSchema.extend({ type: z.literal('updateAgentSchedule'), scheduleId: z.uuid(), patch: AgentScheduleUpdatePatchSchema }),
   RequestIdSchema.extend({ type: z.literal('deleteAgentSchedule'), scheduleId: z.uuid() }),
+  RequestIdSchema.extend({ type: z.literal('agentScheduleRunNow'), scheduleId: z.uuid() }),
   RequestIdSchema.merge(AgentScheduleListRunsInputSchema).extend({ type: z.literal('listAgentScheduleRuns') }),
   RequestIdSchema.merge(AgentScheduleListTargetsInputSchema).extend({ type: z.literal('listAgentScheduleTargets') }),
   RequestIdSchema.extend({ type: z.literal('previewAgentScheduleNewMessages'), preview: AgentSchedulePreviewNewMessagesInputSchema }),
@@ -424,6 +429,9 @@ export const IpcRequestSchema = z.discriminatedUnion('type', [
   RequestIdSchema.extend({ type: z.literal('officialLineControlRemoveVoiceDownload'), ...OfficialLineControlRemoveVoiceDownloadRequestSchema.shape }),
   RequestIdSchema.extend({ type: z.literal('officialLineControlPlayVoiceTest'), ...OfficialLineControlPlayVoiceTestRequestSchema.shape }),
   RequestIdSchema.extend({ type: z.literal('officialLineControlListenVoice'), ...OfficialLineControlListenVoiceRequestSchema.shape }),
+  RequestIdSchema.extend({ type: z.literal('agentLineCallGetSettings'), ...AgentLineCallGetSettingsRequestSchema.shape }),
+  RequestIdSchema.extend({ type: z.literal('agentLineCallSetEnabled'), ...AgentLineCallSetEnabledRequestSchema.shape }),
+  RequestIdSchema.extend({ type: z.literal('agentLineCallSetGreeting'), ...AgentLineCallSetGreetingRequestSchema.shape }),
 ]).superRefine((request, context) => {
   if (request.type === 'switchControl') context.addIssue({ code: 'custom', message: 'Account control is managed internally.' });
   if ((request.type === 'sendText' || request.type === 'replyText') && request.mentions && request.mentions.length > 0) {
@@ -802,6 +810,7 @@ export const IpcResultSchema = z.union([
     z.strictObject({ type: z.literal('createAgentSchedule'), requestId: IdSchema, ok: z.literal(true), schedule: AgentScheduleSchema }),
     z.strictObject({ type: z.literal('updateAgentSchedule'), requestId: IdSchema, ok: z.literal(true), schedule: AgentScheduleSchema }),
     z.strictObject({ type: z.literal('deleteAgentSchedule'), requestId: IdSchema, ok: z.literal(true) }),
+    z.strictObject({ type: z.literal('agentScheduleRunNow'), requestId: IdSchema, ok: z.literal(true), runId: z.uuid() }),
     z.strictObject({ type: z.literal('listAgentScheduleRuns'), requestId: IdSchema, ok: z.literal(true), runs: z.array(AgentScheduleRunSchema).max(50) }),
     z.strictObject({ type: z.literal('listAgentScheduleTargets'), requestId: IdSchema, ok: z.literal(true), targets: z.array(AgentScheduleTargetOptionSchema).max(50) }),
     z.strictObject({ type: z.literal('previewAgentScheduleNewMessages'), requestId: IdSchema, ok: z.literal(true), preview: AgentSchedulePreviewNewMessagesOutputSchema }),
@@ -874,6 +883,9 @@ export const IpcResultSchema = z.union([
     z.strictObject({ type: z.literal('officialLineControlRemoveVoiceDownload'), requestId: IdSchema, ok: z.literal(true), ...OfficialLineControlRemoveVoiceDownloadResultSchema.shape }),
     z.strictObject({ type: z.literal('officialLineControlPlayVoiceTest'), requestId: IdSchema, ok: z.literal(true), ...OfficialLineControlPlayVoiceTestResultSchema.shape }),
     z.strictObject({ type: z.literal('officialLineControlListenVoice'), requestId: IdSchema, ok: z.literal(true), ...OfficialLineControlListenVoiceResultSchema.shape }),
+    z.strictObject({ type: z.literal('agentLineCallGetSettings'), requestId: IdSchema, ok: z.literal(true), ...AgentLineCallGetSettingsResultSchema.shape }),
+    z.strictObject({ type: z.literal('agentLineCallSetEnabled'), requestId: IdSchema, ok: z.literal(true), ...AgentLineCallSetEnabledResultSchema.shape }),
+    z.strictObject({ type: z.literal('agentLineCallSetGreeting'), requestId: IdSchema, ok: z.literal(true), ...AgentLineCallSetGreetingResultSchema.shape }),
   ]),
   z.strictObject({ type: z.literal('error'), requestId: IdSchema, ok: z.literal(false), code: z.string().min(1),
     message: z.string().min(1), retryable: z.boolean(),

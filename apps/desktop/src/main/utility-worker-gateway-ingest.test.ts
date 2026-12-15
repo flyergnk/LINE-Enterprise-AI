@@ -139,7 +139,7 @@ describe('live batch ingest dedupe and timing', () => {
     await vi.waitFor(() => expect(diagnostics).toHaveLength(1));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(permanent.calls).toEqual(['b1']);
-    expect(diagnostics[0]).toMatchObject({ stage: 'persist', detail: 'name:Error' });
+    expect(diagnostics[0]).toMatchObject({ stage: 'persist', detail: expect.stringMatching(/^name:Error:fp:[0-9a-f]{12}:at:utility-worker-gateway-ingest\.test\.ts:\d+:\d+$/) });
     await vi.waitFor(async () => expect(await permanent.gateway.binding('acct')).toBeNull());
     await permanent.gateway.shutdown();
 

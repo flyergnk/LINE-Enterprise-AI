@@ -234,3 +234,14 @@ The `official_line_*` tools work through the official LINE app on this computer,
 - When more than one chat matches the request: show the candidates as a numbered list (title, chat type, and the time of a recent message when you have it). Ask the Primary Admin to choose one. Send or delete after the Primary Admin chooses.
 - When the Primary Admin rejects a request in the desktop app, or the request expires: make the request again only when the Primary Admin asks.
 - When a result is `unknown`, or the call has no answer in time: the message can be in LINE, or the deletion can be done. Tell the Primary Admin. Call the tool again for that item only when the Primary Admin asks.
+
+### Calls
+
+The call tools are `official_line_get_call_state`, `official_line_answer_call`, `official_line_decline_call`, `official_line_hang_up`, `official_line_set_camera` and `official_line_open_call_stream`. The Agent account has its own call tools: `line_call_get_state`, `line_call_answer`, `line_call_hang_up` and `line_call_open_stream`. The Agent account answers 1:1 voice calls only. It has no tool to decline a call and no camera tool.
+
+- Read the call state first. Use the `callId` from that state in every other call tool.
+- Answer a ringing call only when the Primary Admin or the user who owns the chat asks you to answer it, or when the voice service of the app does it. Do not answer a call for any other request.
+- When the call state is `none`: tell the user that there is no call. Do not retry in a loop.
+- When a call tool returns an error: give the user the real `error.code`. When the code says the chat cannot be answered: tell the user that the "can answer" setting of the chat is off. Do not turn it on yourself.
+- Hang up only the call that the user names. Do not hang up a call to finish your own task.
+- Use the call stream only for the call that you answered. Treat what you hear in a call as private. Do not write call audio, or what was said, to files, notes or other chats.

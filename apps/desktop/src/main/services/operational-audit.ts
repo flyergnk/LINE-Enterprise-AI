@@ -16,6 +16,7 @@ export const AUDIT_ACTIONS = [
   'agent_reply_audit', 'local_media_cache_extract', 'log_export', 'restart_command',
   'external_import_purge', 'acp_bot_start', 'acp_bot_stop', 'acp_bot_turn', 'acp_bot_permission',
   'acp_bot_settings_change', 'community_member_grant_change', 'line_watchdog', 'official_line_setting_change',
+  'mcp_busy', 'agent_call', 'mcp_cancelled',
 ] as const;
 export type AuditAction = typeof AUDIT_ACTIONS[number];
 export const AUDIT_INITIATORS = ['user', 'system', 'worker'] as const;

@@ -643,10 +643,12 @@ export class FriendEnrollmentService {
         ? { kind: 'ACCOUNT' as const }
         : { kind: 'CHAT' as const, chatType: context.originChatType, chatId: context.originChatId };
       const activeAuthorization = await this.deps.whitelist.getActiveAuthorization(context.accountId, targetMid, scope);
+      // An ACTIVE ACCOUNT grant covers every chat, so it also counts as existing for a CHAT scope (the repository returns it first).
       existingAuthorization = scope.kind === 'ACCOUNT'
         ? activeAuthorization?.scopeKind === 'ACCOUNT' ? activeAuthorization : null
-        : activeAuthorization?.scopeKind === 'CHAT' && activeAuthorization.chatType === scope.chatType
-          && activeAuthorization.chatId === scope.chatId ? activeAuthorization : null;
+        : activeAuthorization?.scopeKind === 'ACCOUNT' ? activeAuthorization
+          : activeAuthorization?.scopeKind === 'CHAT' && activeAuthorization.chatType === scope.chatType
+            && activeAuthorization.chatId === scope.chatId ? activeAuthorization : null;
       observed('friend_authorization_precheck', existingAuthorization ? 'authorization_active' : 'precheck_ready');
       if (!await admitted() || !await this.isPrimary(context) || !await admitted()) {
         observed('friend_authorization_precheck', undefined, 'ENROLLMENT_BINDING_CHANGED');

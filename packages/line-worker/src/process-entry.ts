@@ -15,7 +15,7 @@ const port: WorkerPort = {
     try {
       if (typeof event !== 'object' || event === null || !('data' in event) ||
         !Array.isArray((event as { ports?: unknown }).ports)) return;
-      handler((event as { data: unknown }).data);
+      handler((event as { data: unknown }).data, (event as unknown as { ports: unknown[] }).ports);
     } catch { /* Malformed private-port events never become worker commands. */ }
   }),
   postMessage: (event) => parentPort.postMessage(event),

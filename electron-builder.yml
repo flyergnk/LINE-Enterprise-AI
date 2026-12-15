@@ -2,7 +2,7 @@ appId: tw.lineagent.assistant
 productName: LINE Agent Assistant
 copyright: Copyright © 2026 LINE Agent Assistant contributors
 asar: true
-compression: maximum
+compression: normal
 asarUnpack:
   - dist/js-external-reader/**/*
   - dist/line-uia/**/*

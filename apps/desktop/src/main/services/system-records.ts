@@ -31,7 +31,7 @@ const actionLabels: Record<AuditAction, SystemActionLabel> = {
   external_import_purge: '取消首次匯入並刪除資料',
   acp_bot_start: 'ACP Bot 啟動', acp_bot_stop: 'ACP Bot 結束', acp_bot_turn: 'ACP Bot 對話輪次', acp_bot_permission: 'ACP Bot 工具許可',
   acp_bot_settings_change: 'ACP Bot 設定變更', community_member_grant_change: '社群成員授權變更', line_watchdog: 'LINE 連線自檢',
-  official_line_setting_change: '官方 LINE 操作設定變更',
+  official_line_setting_change: '官方 LINE 操作設定變更', mcp_busy: 'MCP 資料庫忙碌（可重試）', agent_call: 'Agent 來電流程', mcp_cancelled: 'MCP 呼叫執行後被取消（結果未知）',
   line_ingest_slow_upstream: 'LINE 訊息延遲（LINE 至本機）', line_ingest_slow_main: 'LINE 訊息延遲（本機佇列／寫入）',
 };
 const phaseLabels: Record<SafeAuditRecord['phase'], Extract<SystemActivity, { kind: 'audit' }>['phase']> = {

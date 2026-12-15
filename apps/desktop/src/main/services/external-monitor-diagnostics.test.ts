@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   classifyExternalMonitorFailure,
   clearExternalMonitorDiagnostic,
+  externalMonitorAuditDetail,
   externalMonitorDatabaseFailure,
   externalMonitorFailureDetail,
   recordExternalMonitorDiagnostic,
@@ -45,6 +46,16 @@ describe('external monitor diagnostics', () => {
     expect(externalMonitorFailureDetail(new Error('reader_source_identity_changed'))).toBe('reader_source_identity_changed');
     expect(externalMonitorFailureDetail(new Error('reader_source_unsupported:source_io_error'))).toBe('source_io_error');
     expect(externalMonitorFailureDetail(new Error('C:\\private\\line.edb token=hidden'))).toBeUndefined();
+  });
+
+  it('puts the reader code and the safe error code into the audit detail and drops unsafe values', () => {
+    expect(externalMonitorAuditDetail(undefined, 'candidate_missing')).toBe('reader:candidate_missing');
+    expect(externalMonitorAuditDetail('23505', 'candidate_limit')).toBe('code:23505.reader:candidate_limit');
+    expect(externalMonitorAuditDetail('23505', undefined)).toBe('code:23505');
+    expect(externalMonitorAuditDetail(undefined, 'node_enoent')).toBe('reader:node_enoent');
+    expect(externalMonitorAuditDetail(undefined, undefined)).toBe('');
+    expect(externalMonitorAuditDetail('C:\\private path', 'token=hidden')).toBe('');
+    expect(externalMonitorAuditDetail(undefined, 'not_a_reader_code')).toBe('');
   });
 
   it('converts repository exceptions to a safe database category without retaining their text', () => {

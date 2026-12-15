@@ -172,7 +172,7 @@ export async function isFreeModePrimaryAdminTrigger(queryable: Queryable, jobId:
   return result.rows.length > 0;
 }
 
-async function findPrimaryAdminSender(queryable: Queryable, accountId: string, senderMid: string,
+export async function findPrimaryAdminSender(queryable: Queryable, accountId: string, senderMid: string,
   chat?: { chatType: ConversationKey['chatType']; chatId: string }): Promise<string | null> {
   // A community sender is a Square member: only the PRIMARY_ADMIN mark of its ACTIVE grant in this community counts.
   if (chat?.chatType === 'community' || chat?.chatType === 'thread') {
@@ -184,6 +184,29 @@ async function findPrimaryAdminSender(queryable: Queryable, accountId: string, s
     [accountId, senderMid],
   );
   return result.rows[0]?.user_id ?? null;
+}
+
+/** The ACTIVE AGENT_USE grant that admits a direct chat of the Agent role (scope ACCOUNT), or null. A direct chat needs the grant of the whole account. */
+export async function findDirectAgentGrant(queryable: Queryable, accountId: string, mid: string): Promise<{ grantId: string; version: number } | null> {
+  const result = await queryable.query<{ grant_id: string; version: string | number }>(
+    `SELECT grant_id, version FROM line_friend_whitelist_grants
+     WHERE ${currentRoleAccountSql('$1', 'AGENT')} AND target_mid = $2 AND capability = 'AGENT_USE' AND state = 'ACTIVE'
+       AND scope_kind = 'ACCOUNT' AND chat_type IS NULL AND chat_id IS NULL
+     ORDER BY version DESC LIMIT 1`, [accountId, mid]);
+  const row = result.rows[0];
+  return row ? { grantId: row.grant_id, version: Number(row.version) } : null;
+}
+
+/**
+ * The answer rule of an Agent account voice call, from the one Agent permission whitelist: the Primary Admin (all permissions ALLOW), or a
+ * caller with an ACTIVE AGENT_USE whitelist grant for whom `call.answer` resolves to ALLOW (chat rule, user rule, everyone rule, global
+ * default, catalog default). The caller MID is the id of its direct chat. The caller has no other way to be allowed.
+ */
+export async function mayAnswerAgentCall(queryable: Queryable, accountId: string, callerMid: string): Promise<boolean> {
+  const chat = { chatType: 'direct' as const, chatId: callerMid };
+  if (await findPrimaryAdminSender(queryable, accountId, callerMid, chat)) return true;
+  if (!(await findDirectAgentGrant(queryable, accountId, callerMid))) return false;
+  return (await resolveUserPermissions(queryable, accountId, callerMid, chat))['call.answer'] === 'ALLOW';
 }
 
 export const MAX_FOLDER_LINKS = 32;
@@ -240,9 +263,12 @@ export async function resolveJobPolicy(queryable: Queryable, jobId: string): Pro
     return { principal: { kind: 'task', taskId: job.task_id }, accountId: null, chatType: null, chatId: null, permissions: allPermissions('ALLOW'), linkedChats: [], groupAdmin: false };
   }
   if (job.account_id === null || job.chat_type === null || job.chat_id === null) return null;
+  // A call job is a 1:1 call: any other chat type is refused.
+  if (job.source_type === 'call' && job.chat_type !== 'direct') return null;
   let principal: JobPrincipal = { kind: 'unresolved' };
   if (job.source_type === 'line' && job.free_mode) principal = { kind: 'user', senderMid: FREE_MODE_MEMBER_ID };
-  else if (job.source_type === 'line' && job.source_sender_id) {
+  // A call job (an Agent account voice call) names its caller in source_sender_id: the same rules as a direct-chat LINE job of that sender.
+  else if ((job.source_type === 'line' || job.source_type === 'call') && job.source_sender_id) {
     const admin = await findPrimaryAdminSender(queryable, job.account_id, job.source_sender_id, { chatType: job.chat_type, chatId: job.chat_id });
     if (admin) principal = { kind: 'admin', userId: admin };
     else principal = { kind: 'user', senderMid: job.source_sender_id };

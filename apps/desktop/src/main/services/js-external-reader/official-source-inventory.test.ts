@@ -17,6 +17,12 @@ let inventoryHarness = '';
 let inventoryBridgeHarness = '';
 let fixtureLineExecutable = '';
 let sourceBridge = '';
+/** Profile database names: `qw` + 32 lowercase hex digits + `.edb`. Any other `.edb` name is not a candidate. */
+const MAIN_DB = 'qw00112233445566778899aabbccdd.edb';
+const SECOND_DB = 'qwffeeddccbbaa998877665544332211.edb';
+const OLDER_DB = 'qw111111111111111111111111111111.edb';
+const NEWEST_DB = 'qw222222222222222222222222222222.edb';
+const profileDb = (index: number) => `qw${'0'.repeat(26)}${index.toString(16).padStart(4, '0')}.edb`;
 
 describe('synthetic official-source inventory', () => {
   beforeAll(async () => {
@@ -95,11 +101,11 @@ describe('synthetic official-source inventory', () => {
     const exitListenersBefore = process.listenerCount('exit');
     try {
       await Promise.all([waitReady(lineProcess, 'line_process_not_ready'), waitReady(writer, 'fixture_writer_not_ready')]);
-      const before = createHash('sha256').update(await readFile(path.join(root, 'LINE', 'Data', 'db', 'messages.edb'))).digest('hex');
-      const walBefore = createHash('sha256').update(await readFile(path.join(root, 'LINE', 'Data', 'db', 'messages.edb-wal'))).digest('hex');
-      const shmBefore = createHash('sha256').update(await readFile(path.join(root, 'LINE', 'Data', 'db', 'messages.edb-shm'))).digest('hex');
+      const before = createHash('sha256').update(await readFile(path.join(root, 'LINE', 'Data', 'db', MAIN_DB))).digest('hex');
+      const walBefore = createHash('sha256').update(await readFile(path.join(root, 'LINE', 'Data', 'db', `${MAIN_DB}-wal`))).digest('hex');
+      const shmBefore = createHash('sha256').update(await readFile(path.join(root, 'LINE', 'Data', 'db', `${MAIN_DB}-shm`))).digest('hex');
       const keyProbe = spawnSync(path.join(fixtureRoot, 'OfficialSourceKeyProbeHarness.exe'),
-        [path.join(root, 'LINE', 'Data', 'db', 'messages.edb')], { encoding: 'utf8', windowsHide: true, timeout: 5_000 });
+        [path.join(root, 'LINE', 'Data', 'db', MAIN_DB)], { encoding: 'utf8', windowsHide: true, timeout: 5_000 });
       expect(keyProbe.status, keyProbe.stderr).toBe(0);
       expect(keyProbe.stdout.trim()).toBe('PASS|FIRST_PAGE_BEFORE_SQLITE|CANDIDATES=2');
       for (const scenario of ['ascii_carry', 'utf16_carry', 'wal_grow', 'partial_gap', 'unreadable_gap', 'identity_change', 'region_limit', 'cancel']) {
@@ -141,9 +147,9 @@ describe('synthetic official-source inventory', () => {
       expect(result.frames[2]).not.toHaveProperty('rows');
       expect(result.exitCode).toBe(0);
       expect(await readdir(path.join(root, 'probe-abcdef0123456789abcdef0123456789'))).toEqual(['owner.json']);
-      expect(createHash('sha256').update(await readFile(path.join(root, 'LINE', 'Data', 'db', 'messages.edb'))).digest('hex')).toBe(before);
-      expect(createHash('sha256').update(await readFile(path.join(root, 'LINE', 'Data', 'db', 'messages.edb-wal'))).digest('hex')).toBe(walBefore);
-      expect(createHash('sha256').update(await readFile(path.join(root, 'LINE', 'Data', 'db', 'messages.edb-shm'))).digest('hex')).toBe(shmBefore);
+      expect(createHash('sha256').update(await readFile(path.join(root, 'LINE', 'Data', 'db', MAIN_DB))).digest('hex')).toBe(before);
+      expect(createHash('sha256').update(await readFile(path.join(root, 'LINE', 'Data', 'db', `${MAIN_DB}-wal`))).digest('hex')).toBe(walBefore);
+      expect(createHash('sha256').update(await readFile(path.join(root, 'LINE', 'Data', 'db', `${MAIN_DB}-shm`))).digest('hex')).toBe(shmBefore);
       const wrongMidId = 'fedcba9876543210fedcba9876543210';
       const wrongMid = await runProtocolInventory(root, 'pinnedaccept', 'another-mid', wrongMidId, lineProcess.pid);
       expect(wrongMid.frames[2]).toMatchObject({ verdict: 'unsupported', errorCode: 'official_account_not_active' });
@@ -202,7 +208,7 @@ describe('synthetic official-source inventory', () => {
     const writer = spawn(path.join(fixtureRoot, 'SqliteFixtureHarness.exe'), ['--snapshot-hold-large', root], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     try {
       await Promise.all([waitReady(lineProcess, 'line_process_not_ready'), waitReady(writer, 'fixture_writer_not_ready')]);
-      const databasePath = path.join(root, 'LINE', 'Data', 'db', 'messages.edb');
+      const databasePath = path.join(root, 'LINE', 'Data', 'db', MAIN_DB);
       expect((await stat(databasePath)).size).toBeGreaterThanOrEqual(64 * 1024 * 1024);
       const guardDeadlineMs = 20_000;
       const startedOk = Date.now();
@@ -493,7 +499,7 @@ describe('synthetic official-source inventory', () => {
     try {
       await waitReady(lineProcess, 'line_process_timeout');
       await waitReady(writer, 'fixture_writer_timeout');
-      const shmPath = path.join(root, 'LINE', 'Data', 'db', 'messages.edb-shm');
+      const shmPath = path.join(root, 'LINE', 'Data', 'db', `${MAIN_DB}-shm`);
       await withIdleDirectMonitor(root, lineProcess.pid!, async (session) => {
         // Nothing changes: the answer comes at the timeout, not before.
         let started = Date.now();
@@ -577,7 +583,7 @@ describe('synthetic official-source inventory', () => {
     try {
       await waitReady(lineProcess, 'line_process_timeout');
       await waitReady(writer, 'fixture_writer_timeout');
-      const database = path.join(root, 'LINE', 'Data', 'db', 'messages.edb');
+      const database = path.join(root, 'LINE', 'Data', 'db', MAIN_DB);
       await withIdleDirectMonitor(root, lineProcess.pid!, async (session) => {
         session.send('wait_change', { timeoutMs: 1000 });
         // Reader marks and nBackfill (bytes 96..135) change, then the -wal last-write time.
@@ -655,7 +661,7 @@ describe('synthetic official-source inventory', () => {
     try {
       await waitReady(lineProcess, 'line_process_timeout');
       await waitReady(writer, 'fixture_writer_timeout');
-      const database = path.join(root, 'LINE', 'Data', 'db', 'messages.edb');
+      const database = path.join(root, 'LINE', 'Data', 'db', MAIN_DB);
       const result = await runProtocolInventory(root, 'pinnedaccept', 'fixture-own-mid',
         '88888888888888888888888888888888', lineProcess.pid, undefined, 'direct_monitor', 'complete', async () => {
           await new Promise<void>((resolve, reject) => {
@@ -797,7 +803,7 @@ describe('synthetic official-source inventory', () => {
     const writer = spawn(path.join(fixtureRoot, 'SqliteFixtureHarness.exe'), ['--snapshot-hold', root], {
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
-    const database = path.join(root, 'LINE', 'Data', 'db', 'messages.edb');
+    const database = path.join(root, 'LINE', 'Data', 'db', MAIN_DB);
     const databaseDirectory = path.dirname(database);
     try {
       await waitReady(lineProcess, 'line_process_timeout');
@@ -868,7 +874,7 @@ describe('synthetic official-source inventory', () => {
         wal: createHash('sha256').update(await readFile(database + '-wal')).digest('hex'),
       };
       expect(afterReader).toEqual(afterRotation);
-      expect((await readdir(databaseDirectory)).sort()).toEqual(['messages.edb', 'messages.edb-shm', 'messages.edb-wal'].sort());
+      expect((await readdir(databaseDirectory)).sort()).toEqual([MAIN_DB, `${MAIN_DB}-shm`, `${MAIN_DB}-wal`].sort());
 
       await sendFixtureCommand(writer, 'BEGIN_GROWTH', 'BUSY');
       const busyState = {
@@ -886,7 +892,7 @@ describe('synthetic official-source inventory', () => {
         edb: createHash('sha256').update(await readFile(database)).digest('hex'),
         wal: createHash('sha256').update(await readFile(database + '-wal')).digest('hex'),
       }).toEqual(busyState);
-      expect((await readdir(databaseDirectory)).sort()).toEqual(['messages.edb', 'messages.edb-shm', 'messages.edb-wal'].sort());
+      expect((await readdir(databaseDirectory)).sort()).toEqual([MAIN_DB, `${MAIN_DB}-shm`, `${MAIN_DB}-wal`].sort());
       await sendFixtureCommand(writer, 'COMMIT_GROWTH', 'COMMITTED');
     } finally {
       writer.stdout?.resume(); writer.stderr?.resume(); lineProcess.stdout?.resume(); lineProcess.stderr?.resume();
@@ -939,7 +945,7 @@ describe('synthetic official-source inventory', () => {
     try {
       await waitReady(lineProcess, 'line_process_timeout');
       await waitReady(writer, 'fixture_writer_timeout');
-      const database = path.join(root, 'LINE', 'Data', 'db', 'messages.edb');
+      const database = path.join(root, 'LINE', 'Data', 'db', MAIN_DB);
       const committedWal = await readFile(database + '-wal');
       writer.stdin.end('CLOSE\n');
       await waitClosed(writer);
@@ -960,7 +966,7 @@ describe('synthetic official-source inventory', () => {
 
   it('runs only the newest database: identity, MID mismatch without fallback to an older admin DB, and the key error without fallback', async () => {
     const root = await createSource(false);
-    const older = path.join(root, 'LINE', 'Data', 'db', 'older.edb');
+    const older = path.join(root, 'LINE', 'Data', 'db', OLDER_DB);
     const lineProcess = spawn(path.join(root, 'LINE', 'bin', 'current', 'LINE.exe'), [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     const writer = spawn(path.join(fixtureRoot, 'SqliteFixtureHarness.exe'), ['--snapshot-hold', root], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     try {
@@ -973,7 +979,7 @@ describe('synthetic official-source inventory', () => {
         await waitReady(donor, 'donor_writer_not_ready');
         donor.stdin.end('CLOSE\n');
         await waitClosed(donor);
-        await copyFile(path.join(donorRoot, 'LINE', 'Data', 'db', 'messages.edb'), older);
+        await copyFile(path.join(donorRoot, 'LINE', 'Data', 'db', MAIN_DB), older);
       } finally { await rm(donorRoot, { recursive: true, force: true }); }
       await utimes(older, new Date('2020-01-01T00:00:00Z'), new Date('2020-01-01T00:00:00Z'));
       const olderBefore = createHash('sha256').update(await readFile(older)).digest('hex');
@@ -1008,22 +1014,22 @@ describe('synthetic official-source inventory', () => {
       expect(notActive.frames[2]).not.toHaveProperty('rows');
       // The older admin database is only stat'ed: it was not opened (no fallback), modified or given sidecar files.
       expect(createHash('sha256').update(await readFile(older)).digest('hex')).toBe(olderBefore);
-      expect((await readdir(directory)).filter((name) => name.startsWith('older.edb')).sort()).toEqual(['older.edb']);
+      expect((await readdir(directory)).filter((name) => name.startsWith(OLDER_DB)).sort()).toEqual([OLDER_DB]);
       // The active account is the target when asked for its own MID.
       expect((await verify('fixture-other-mid', 'e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5')).frames[2]).toMatchObject({ verdict: 'supported' });
       // Identity follows the active candidate, not the admin database.
       const switched = await runProtocolInventory(root, 'pinnedaccept', '', 'f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6', lineProcess.pid, undefined, 'read_official_identity');
       expect(switched.frames[2]).toMatchObject({ verdict: 'supported', mid: 'fixture-other-mid', candidateCount: 2 });
-      expect((await readdir(directory)).filter((name) => name.startsWith('older.edb')).sort()).toEqual(['older.edb']);
+      expect((await readdir(directory)).filter((name) => name.startsWith(OLDER_DB)).sort()).toEqual([OLDER_DB]);
 
-      // Row 10b: the newest file is one the memory key cannot open: the key error, never a fallback to messages.edb.
-      const newest = path.join(directory, 'newest.edb');
+      // Row 10b: the newest file is one the memory key cannot open: the key error, never a fallback to the main database.
+      const newest = path.join(directory, NEWEST_DB);
       await writeFile(newest, randomBytes(16 * 1024));
       const future = new Date(Date.now() + 3_600_000);
       await utimes(newest, future, future);
       const noKey = await verify('fixture-other-mid', 'a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9');
       expect(noKey.frames[2]).toMatchObject({ verdict: 'unsupported', errorCode: 'key_unavailable' });
-      expect((await readdir(directory)).filter((name) => name.startsWith('newest.edb')).sort()).toEqual(['newest.edb']);
+      expect((await readdir(directory)).filter((name) => name.startsWith(NEWEST_DB)).sort()).toEqual([NEWEST_DB]);
     } finally {
       writer.stdout?.resume(); writer.stderr?.resume(); lineProcess.stdout?.resume(); lineProcess.stderr?.resume();
       writer.stdin.end('CLOSE\n'); lineProcess.stdin.end();
@@ -1043,7 +1049,7 @@ describe('synthetic official-source inventory', () => {
     try {
       await waitReady(lineProcess, 'line_process_timeout');
       await waitReady(writer, 'fixture_writer_timeout');
-      const shm = path.join(root, 'LINE', 'Data', 'db', 'messages.edb-shm');
+      const shm = path.join(root, 'LINE', 'Data', 'db', `${MAIN_DB}-shm`);
       let rotationRejected = false;
       const result = await runProtocolInventory(root, 'pinnedaccept', 'fixture-own-mid',
         'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', lineProcess.pid, 'shm_guard', 'direct_monitor', 'complete', undefined, async () => {
@@ -1066,7 +1072,7 @@ describe('synthetic official-source inventory', () => {
     const multipleRoot = await createSource(true, false);
     try {
       expect(runInventory(emptyRoot, 'zero')).toBe('REJECT|candidate_missing');
-      await writeFile(path.join(multipleRoot, 'LINE', 'Data', 'db', 'second.edb'), 'second');
+      await writeFile(path.join(multipleRoot, 'LINE', 'Data', 'db', SECOND_DB), 'second');
       // Row 10: an exact last-write tie between two candidates is ambiguous.
       expect(runInventory(multipleRoot, 'multiple')).toBe('REJECT|candidate_ambiguous');
     } finally {
@@ -1076,14 +1082,121 @@ describe('synthetic official-source inventory', () => {
   });
 
   it.each([
-    ['multi-second-newer', 'second.edb'],
-    ['multi-first-newer', 'messages.edb'],
-    ['multi-wal-newer', 'messages.edb'], // row 10c: a -wal newer than its .edb counts, beating a newer other .edb
+    ['multi-second-newer', SECOND_DB],
+    ['multi-first-newer', MAIN_DB],
+    ['multi-wal-newer', MAIN_DB], // row 10c: a -wal newer than its .edb counts, beating a newer other .edb
   ])('picks the candidate with the newest last-write time (%s), counting the -wal, by stat only', async (scenario, expected) => {
     const root = await createSource();
     try {
-      await writeFile(path.join(root, 'LINE', 'Data', 'db', 'second.edb'), 'second');
+      await writeFile(path.join(root, 'LINE', 'Data', 'db', SECOND_DB), 'second');
       expect(runInventory(root, scenario)).toBe(`ACTIVE|${expected}|2`);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  // Account switches leave old profile databases behind. Only profile files count, and the newest one is active.
+  it('selects the newest profile database among more than 8 old ones and unrelated .edb files', async () => {
+    const root = await createSource(false);
+    try {
+      const directory = path.join(root, 'LINE', 'Data', 'db');
+      for (let index = 1; index <= 12; index += 1) await writeFile(path.join(directory, profileDb(index)), 'old');
+      for (const name of [`album_${MAIN_DB}`, `chatStats_${MAIN_DB}`, `keep_${MAIN_DB}`, 'other.edb', 'qw0011.edb',
+        `qw${'0'.repeat(23)}.edb`, `qw${'0'.repeat(41)}.edb`, `qw${'0'.repeat(29)}g.edb`, `q${'0'.repeat(30)}.edb`,
+        `qwz${'0'.repeat(30)}.edb`, `q_${'0'.repeat(30)}.edb`, `qw_${'0'.repeat(29)}.edb`]) await writeFile(path.join(directory, name), 'unrelated');
+      // 12 profile files are 12 candidates; the unrelated files are not counted. The newest last-write time wins.
+      expect(runInventory(root, 'multi-many')).toBe(`ACTIVE|${profileDb(12)}|12`);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('accepts any 2-letter prefix and uppercase hex digits as a profile database name', async () => {
+    const root = await createSource(false);
+    try {
+      const directory = path.join(root, 'LINE', 'Data', 'db');
+      const upper = `QW${'0'.repeat(26)}00FF.edb`;
+      await writeFile(path.join(directory, profileDb(1)), 'a');
+      await writeFile(path.join(directory, `xy${'0'.repeat(26)}0002.edb`), 'b');
+      await writeFile(path.join(directory, upper), 'c');
+      expect(runInventory(root, 'multi-many')).toBe(`ACTIVE|${upper}|3`);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  // The real Data\db of the official LINE: two profile files (2 letters + 30 hex digits) with companions.
+  it('selects the newer of the two real-length profile files and ignores their album, chatStats, keep, -wal and -shm companions', async () => {
+    const root = await createSource(false);
+    try {
+      const directory = path.join(root, 'LINE', 'Data', 'db');
+      const first = 'qw0bfca85125caddfcdcb913069ca262.edb';
+      const second = 'qwaf0537bfe7d34e294bf8418a968e9d.edb';
+      for (const profile of [first, second]) {
+        for (const name of [profile, `${profile}-wal`, `${profile}-shm`, `album_${profile}`, `chatStats_${profile}`, `keep_${profile}`])
+          await writeFile(path.join(directory, name), 'x');
+      }
+      // The harness makes the file with the higher last four hex digits (a262 against 8e9d) the newer one.
+      expect(runInventory(root, 'multi-many')).toBe(`ACTIVE|${first}|2`);
+      expect(runInventory(root, 'multi-nonprofile')).toBe(`ACTIVE|${first}|2`);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('accepts 24 to 40 hex digits after the 2 letters and rejects 23 and 41', async () => {
+    const root = await createSource(false);
+    const lengths = [23, 24, 40, 41];
+    try {
+      const directory = path.join(root, 'LINE', 'Data', 'db');
+      const nameOf = (hexDigits: number, tail: string) => `ab${'0'.repeat(hexDigits - 4)}${tail}.edb`;
+      // 23 and 41 get the newest times in the harness only when they are wrongly treated as profile files.
+      await writeFile(path.join(directory, nameOf(lengths[0]!, 'ffff')), 'x');
+      await writeFile(path.join(directory, nameOf(lengths[1]!, '0002')), 'x');
+      await writeFile(path.join(directory, nameOf(lengths[2]!, '0001')), 'x');
+      await writeFile(path.join(directory, nameOf(lengths[3]!, 'fffe')), 'x');
+      expect(runInventory(root, 'multi-many')).toBe(`ACTIVE|${nameOf(24, '0002')}|2`);
+      expect(runInventory(root, 'multi-nonprofile')).toBe(`ACTIVE|${nameOf(24, '0002')}|2`);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('ignores .edb files that are not profile databases, even when they are the newest', async () => {
+    const root = await createSource(false);
+    try {
+      const directory = path.join(root, 'LINE', 'Data', 'db');
+      await writeFile(path.join(directory, SECOND_DB), 'second');
+      await writeFile(path.join(directory, profileDb(1)), 'first');
+      for (const name of ['messages2.edb', 'future-build.edb', 'album_x.edb']) await writeFile(path.join(directory, name), 'unrelated');
+      // Inspect itself applies the filter to the raw directory list.
+      expect(runInventory(root, 'multi-nonprofile')).toBe(`ACTIVE|${SECOND_DB}|2`);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('reports candidate_missing when only non-profile .edb files exist', async () => {
+    const root = await createSource(false);
+    try {
+      await writeFile(path.join(root, 'LINE', 'Data', 'db', 'other.edb'), 'unrelated');
+      expect(runInventory(root, 'multi-nonprofile')).toBe('REJECT|candidate_missing');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('accepts 256 .edb entries and rejects 257 with candidate_limit in both enumeration paths', async () => {
+    const ok = await createSource(false);
+    const over = await createSource(false);
+    try {
+      const okDirectory = path.join(ok, 'LINE', 'Data', 'db');
+      const overDirectory = path.join(over, 'LINE', 'Data', 'db');
+      for (let index = 1; index <= 256; index += 1) await writeFile(path.join(okDirectory, profileDb(index)), 'x');
+      for (let index = 1; index <= 257; index += 1) await writeFile(path.join(overDirectory, profileDb(index)), 'x');
+      expect(runInventory(ok, 'multi-limit-ok')).toBe(`ACTIVE|${profileDb(256)}|256`);
+      // The production enumeration stops at the limit; so does the check inside Inspect.
+      expect(runInventory(over, 'multi-limit')).toBe('REJECT|candidate_limit');
+      expect(runInventory(over, 'multi-limit-env')).toBe('REJECT|candidate_limit');
+    } finally {
+      await rm(ok, { recursive: true, force: true });
+      await rm(over, { recursive: true, force: true });
+    }
+  });
+
+  it('counts non-profile .edb files toward the 256 entry bound', async () => {
+    const root = await createSource(false);
+    try {
+      const directory = path.join(root, 'LINE', 'Data', 'db');
+      await writeFile(path.join(directory, MAIN_DB), 'x');
+      for (let index = 0; index < 256; index += 1) await writeFile(path.join(directory, `junk${index}.edb`), 'x');
+      expect(runInventory(root, 'multi-limit')).toBe('REJECT|candidate_limit');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -1190,9 +1303,9 @@ describe('synthetic official-source inventory', () => {
     const deleted = await createSource();
     const replaced = await createSource();
     try {
-      const createdWal = path.join(created, 'LINE', 'Data', 'db', 'messages.edb-wal');
-      const deletedWal = path.join(deleted, 'LINE', 'Data', 'db', 'messages.edb-wal');
-      const replacedWal = path.join(replaced, 'LINE', 'Data', 'db', 'messages.edb-wal');
+      const createdWal = path.join(created, 'LINE', 'Data', 'db', `${MAIN_DB}-wal`);
+      const deletedWal = path.join(deleted, 'LINE', 'Data', 'db', `${MAIN_DB}-wal`);
+      const replacedWal = path.join(replaced, 'LINE', 'Data', 'db', `${MAIN_DB}-wal`);
       await expect(readFile(createdWal)).rejects.toMatchObject({ code: 'ENOENT' });
       await Promise.all([deletedWal, replacedWal].map((wal) => writeFile(wal, Buffer.from([1, 2, 3, 4]))));
       expect(runInventory(created, 'walcreate')).toBe('PASS|26.4.2.3957|1|1|1|accepted');
@@ -1208,7 +1321,7 @@ describe('synthetic official-source inventory', () => {
   it('accepts a stable absent WAL and reports a zero size', async () => {
     const root = await createSource(true, false);
     try {
-      await expect(readFile(path.join(root, 'LINE', 'Data', 'db', 'messages.edb-wal'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(path.join(root, 'LINE', 'Data', 'db', `${MAIN_DB}-wal`))).rejects.toMatchObject({ code: 'ENOENT' });
       expect(runInventory(root, 'accept')).toBe('PASS|26.4.2.3957|1|0|1|accepted');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
@@ -1241,8 +1354,8 @@ async function createSource(withDatabase = true, withWal = true): Promise<string
   await mkdir(databaseDirectory, { recursive: true });
   await copyFile(fixtureLineExecutable, executable);
   if (withDatabase) {
-    await writeFile(path.join(databaseDirectory, 'messages.edb'), 'synthetic-edb');
-    if (withWal) await writeFile(path.join(databaseDirectory, 'messages.edb-wal'), 'synthetic-wal');
+    await writeFile(path.join(databaseDirectory, MAIN_DB), 'synthetic-edb');
+    if (withWal) await writeFile(path.join(databaseDirectory, `${MAIN_DB}-wal`), 'synthetic-wal');
   }
   return root;
 }

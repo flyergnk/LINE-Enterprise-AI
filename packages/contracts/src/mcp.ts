@@ -550,9 +550,29 @@ export type OfficialLineCallToolName = (typeof OFFICIAL_LINE_CALL_TOOL_NAMES)[nu
 export const OFFICIAL_LINE_CALL_ACTION_TOOL_NAMES = [
   OFFICIAL_LINE_ANSWER_CALL_TOOL_NAME, OFFICIAL_LINE_DECLINE_CALL_TOOL_NAME, OFFICIAL_LINE_HANG_UP_TOOL_NAME, OFFICIAL_LINE_SET_CAMERA_TOOL_NAME,
 ] as const;
-/** All nine official LINE tools: find, send, delete and the six call tools. They share one principal rule (McpTokenRepository). */
+/**
+ * Agent account call tools (docs/architecture/agent-line-call.md): the 1:1 audio call that the Agent account (linejs) answers itself.
+ * There is no decline and no camera tool. The callers are the same as for the official LINE tools.
+ */
+export const LINE_CALL_GET_STATE_TOOL_NAME = 'line_call_get_state' as const;
+export const LINE_CALL_ANSWER_TOOL_NAME = 'line_call_answer' as const;
+export const LINE_CALL_HANG_UP_TOOL_NAME = 'line_call_hang_up' as const;
+export const LINE_CALL_OPEN_STREAM_TOOL_NAME = 'line_call_open_stream' as const;
+export const LINE_CALL_TOOL_NAMES = [
+  LINE_CALL_GET_STATE_TOOL_NAME, LINE_CALL_ANSWER_TOOL_NAME, LINE_CALL_HANG_UP_TOOL_NAME, LINE_CALL_OPEN_STREAM_TOOL_NAME,
+] as const;
+export type LineCallToolName = (typeof LINE_CALL_TOOL_NAMES)[number];
+/** The two Agent account call tools that wait for the worker (answer: up to 10 s). */
+export const LINE_CALL_ACTION_TOOL_NAMES = [LINE_CALL_ANSWER_TOOL_NAME, LINE_CALL_HANG_UP_TOOL_NAME] as const;
+export const LineCallToolInputSchemas = {
+  line_call_get_state: z.strictObject({}),
+  line_call_answer: z.strictObject({ callId: z.string().min(1).max(100) }),
+  line_call_hang_up: z.strictObject({ callId: z.string().min(1).max(100) }),
+  line_call_open_stream: z.strictObject({ callId: z.string().min(1).max(100) }),
+} as const;
+/** All thirteen official LINE and Agent call tools: find, send, delete, the six official call tools and the four Agent call tools. They share one principal rule (McpTokenRepository). */
 export const OFFICIAL_LINE_TOOL_NAMES: readonly string[] = [
-  OFFICIAL_LINE_FIND_CHAT_TOOL_NAME, OFFICIAL_LINE_SEND_TOOL_NAME, OFFICIAL_LINE_DELETE_MESSAGE_TOOL_NAME, ...OFFICIAL_LINE_CALL_TOOL_NAMES,
+  OFFICIAL_LINE_FIND_CHAT_TOOL_NAME, OFFICIAL_LINE_SEND_TOOL_NAME, OFFICIAL_LINE_DELETE_MESSAGE_TOOL_NAME, ...OFFICIAL_LINE_CALL_TOOL_NAMES, ...LINE_CALL_TOOL_NAMES,
 ];
 const OfficialLineCallIdSchema = z.string().min(1).max(100);
 export const OfficialLineCallToolInputSchemas = {
@@ -630,7 +650,7 @@ export interface SaveMessageAttachmentOutput {
   result: SaveAttachmentResult;
 }
 export const McpInternalToolNameSchema = z.enum([
-  ...McpToolNameSchema.options, OFFICIAL_LINE_FIND_CHAT_TOOL_NAME, OFFICIAL_LINE_SEND_TOOL_NAME, OFFICIAL_LINE_DELETE_MESSAGE_TOOL_NAME, ...OFFICIAL_LINE_CALL_TOOL_NAMES, CODEX_ASSIST_TOOL_NAME, DELETE_FILES_TOOL_NAME, SAVE_MESSAGE_ATTACHMENT_TOOL_NAME, AGENT_ROOM_HISTORY_TOOL_NAME, LIST_SEND_TARGETS_TOOL_NAME, SEND_TO_TARGET_TOOL_NAME, READ_MESSAGE_ATTACHMENT_TOOL_NAME,
+  ...McpToolNameSchema.options, OFFICIAL_LINE_FIND_CHAT_TOOL_NAME, OFFICIAL_LINE_SEND_TOOL_NAME, OFFICIAL_LINE_DELETE_MESSAGE_TOOL_NAME, ...OFFICIAL_LINE_CALL_TOOL_NAMES, ...LINE_CALL_TOOL_NAMES, CODEX_ASSIST_TOOL_NAME, DELETE_FILES_TOOL_NAME, SAVE_MESSAGE_ATTACHMENT_TOOL_NAME, AGENT_ROOM_HISTORY_TOOL_NAME, LIST_SEND_TARGETS_TOOL_NAME, SEND_TO_TARGET_TOOL_NAME, READ_MESSAGE_ATTACHMENT_TOOL_NAME,
   GET_SUMMARY_GUIDE_TOOL_NAME, SET_SUMMARY_GUIDE_TOOL_NAME, GET_CHAT_RULES_TOOL_NAME, SET_CHAT_RULES_TOOL_NAME, ...CHAT_NOTES_TOOL_NAMES, ...TODO_TOOL_NAMES, ...SCHEDULE_TOOL_NAMES, ...AGENT_TASK_TOOL_NAMES, ...CHAT_DOWNLOAD_FOLDER_TOOL_NAMES, ...EXTERNAL_SESSION_TOOL_NAMES, FORWARD_TO_SESSION_TOOL_NAME, ...REPLY_PLAN_TOOL_NAMES, ...AGENT_MEMORY_TOOL_NAMES, ...AGENT_WORKER_TOOL_NAMES, ...ACP_BOT_TOOL_NAMES, ...AGENT_MCP_EXTENSION_TOOL_NAMES,
 ]);
 export type McpInternalToolName = z.infer<typeof McpInternalToolNameSchema>;

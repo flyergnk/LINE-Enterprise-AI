@@ -2,10 +2,19 @@ import type { Pool } from 'pg';
 import type { ChatType } from '@line-agent/contracts';
 import { PEER_CONTACT_JOIN } from './name-resolution.js';
 import {
-  OFFICIAL_LINE_CALL_CAPTURE_DEVICE_KEY, OFFICIAL_LINE_CALL_ENABLED_KEY, OFFICIAL_LINE_CALL_VOICE_ANSWER_DELAY_KEY, OFFICIAL_LINE_CALL_VOICE_LOCAL_MODEL_KEY,
+  AGENT_LINE_CALL_ENABLED_KEY, AGENT_LINE_CALL_GREETING_KEY, OFFICIAL_LINE_CALL_CAPTURE_DEVICE_KEY, OFFICIAL_LINE_CALL_ENABLED_KEY, OFFICIAL_LINE_CALL_VOICE_ANSWER_DELAY_KEY, OFFICIAL_LINE_CALL_VOICE_LOCAL_MODEL_KEY,
   OFFICIAL_LINE_CALL_VOICE_OPENAI_MODEL_KEY, OFFICIAL_LINE_CALL_VOICE_OUTPUT_DEVICE_KEY, OFFICIAL_LINE_CALL_VOICE_ROUTE_KEY,
-  OFFICIAL_LINE_CALL_VOICE_TTS_VOICE_KEY, OFFICIAL_LINE_DEFAULT_CALL_ANSWER_KEY,
+  OFFICIAL_LINE_CALL_VOICE_TTS_VOICE_KEY, OFFICIAL_LINE_CALL_VOICE_WHISPER_BACKEND_KEY, OFFICIAL_LINE_DEFAULT_CALL_ANSWER_KEY,
 } from './settings-repository.js';
+
+export const AGENT_CALL_GREETING_MAX_CHARS = 200;
+export const DEFAULT_AGENT_CALL_GREETING = '您好，我是助理，請說。';
+
+/** Replaces each control character and line break with a space, collapses spaces, trims and cuts to 200 characters. */
+export function cleanAgentCallGreeting(value: string): string {
+  // eslint-disable-next-line no-control-regex
+  return value.replace(/[\u0000-\u001f\u007f-\u009f]|\p{Zl}|\p{Zp}/gu, ' ').replace(/ {2,}/g, ' ').trim().slice(0, AGENT_CALL_GREETING_MAX_CHARS).trim();
+}
 
 /**
  * Persistence of official LINE call (port of the LineBridge CallRepository): the call answer of each chat, the default call answer and the
@@ -27,7 +36,11 @@ export interface OfficialLineCallLogRecord {
   result: string;
   /** The MCP principal of the caller. Null when there is none. */
   principalId?: string | null;
+  /** The route of the call: the official LINE client (default) or the linejs call of an Agent account. */
+  channel?: OfficialLineCallLogChannel;
 }
+export const OFFICIAL_LINE_CALL_LOG_CHANNELS = ['official_ui', 'linejs'] as const;
+export type OfficialLineCallLogChannel = typeof OFFICIAL_LINE_CALL_LOG_CHANNELS[number];
 
 export interface OfficialLineCallLogRow extends OfficialLineCallLogRecord {
   id: number;
@@ -163,8 +176,58 @@ export class OfficialLineCallRepository {
 
   async appendLog(record: OfficialLineCallLogRecord): Promise<void> {
     await this.pool.query(
-      'INSERT INTO official_line_call_log (account_id, call_id, chat_type, chat_id, action, result, principal_id) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-      [record.accountId, record.callId, record.chatType, record.chatId, record.action, record.result, record.principalId ?? null]);
+      'INSERT INTO official_line_call_log (account_id, call_id, chat_type, chat_id, action, result, principal_id, channel) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+      [record.accountId, record.callId, record.chatType, record.chatId, record.action, record.result, record.principalId ?? null, record.channel ?? 'official_ui']);
+  }
+
+  // ---- Agent account call (docs/architecture/agent-line-call.md) ----
+
+  /** Whether the Agent account call is on. A missing row means false. Only the stored value true means true. */
+  async isAgentCallEnabled(): Promise<boolean> {
+    const result = await this.pool.query<{ value: unknown }>('SELECT value FROM app_settings WHERE key = $1', [AGENT_LINE_CALL_ENABLED_KEY]);
+    return result.rows[0]?.value === true;
+  }
+
+  async setAgentCallEnabled(on: boolean): Promise<void> {
+    await this.pool.query(
+      'INSERT INTO app_settings (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()',
+      [AGENT_LINE_CALL_ENABLED_KEY, JSON.stringify(on === true)]);
+  }
+
+  /** The greeting of the Agent account call. A missing row (or a stored value that is not a string) gives the default text; an empty string means no greeting. */
+  async getAgentCallGreeting(): Promise<string> {
+    const result = await this.pool.query<{ value: unknown }>('SELECT value FROM app_settings WHERE key = $1', [AGENT_LINE_CALL_GREETING_KEY]);
+    const value = result.rows[0]?.value;
+    return typeof value === 'string' ? cleanAgentCallGreeting(value) : DEFAULT_AGENT_CALL_GREETING;
+  }
+
+  /** Stores the greeting, trimmed and cut to 200 characters. An empty string is stored as it is (no greeting). */
+  async setAgentCallGreeting(greeting: string): Promise<void> {
+    await this.pool.query(
+      'INSERT INTO app_settings (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()',
+      [AGENT_LINE_CALL_GREETING_KEY, JSON.stringify(cleanAgentCallGreeting(greeting))]);
+  }
+
+  /** Whether the account (an Agent account) has a stored direct chat with this peer MID. The direct chat id is the peer MID. */
+  async hasDirectChat(accountId: string, peerMid: string): Promise<boolean> {
+    const result = await this.pool.query(
+      "SELECT 1 FROM conversations WHERE account_id = $1 AND chat_type = 'direct' AND chat_id = $2 LIMIT 1", [accountId, peerMid]);
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /** The call device id of the account, or null when none was made yet. */
+  async getCallDeviceId(accountId: string): Promise<string | null> {
+    const result = await this.pool.query<{ call_device_id: string | null }>('SELECT call_device_id FROM line_accounts WHERE account_id = $1', [accountId]);
+    return result.rows[0]?.call_device_id ?? null;
+  }
+
+  /**
+   * Stores `candidate` as the call device id when the account has none, and gives the stored id (the old one when it exists).
+   * Gives null when the account does not exist.
+   */
+  async ensureCallDeviceId(accountId: string, candidate: string): Promise<string | null> {
+    await this.pool.query('UPDATE line_accounts SET call_device_id = $2 WHERE account_id = $1 AND call_device_id IS NULL', [accountId, candidate]);
+    return this.getCallDeviceId(accountId);
   }
 
   /** The newest `limit` log rows of one account, newest first. */
@@ -188,7 +251,7 @@ export class OfficialLineCallRepository {
       return (isVoiceValue(name, value) ? value : DEFAULT_VOICE_SETTINGS[name]) as OfficialLineCallVoiceSettings[K];
     };
     return { route: pick('route'), answerDelayMs: pick('answerDelayMs'), outputDevice: pick('outputDevice'), openaiModel: pick('openaiModel'),
-      localModel: pick('localModel'), ttsVoice: pick('ttsVoice') };
+      localModel: pick('localModel'), ttsVoice: pick('ttsVoice'), whisperBackend: pick('whisperBackend') };
   }
 
   /** Writes one voice setting. A value that is not valid throws. `outputDevice` null removes the row. */
@@ -207,6 +270,8 @@ export class OfficialLineCallRepository {
 export const VOICE_ROUTES = ['off', 'openai', 'local'] as const;
 export const VOICE_OPENAI_MODELS = ['gpt-realtime-2.1-mini', 'gpt-realtime-2.1'] as const;
 export const VOICE_LOCAL_MODELS = ['small', 'medium', 'large-v3-turbo'] as const;
+/** The computing of the local speech recognition: the GPU (NVIDIA CUDA) program or the CPU program. */
+export const VOICE_WHISPER_BACKENDS = ['gpu', 'cpu'] as const;
 export const VOICE_ANSWER_DELAY_MAX_MS = 30000;
 
 /** The voice settings of the call voice service. `outputDevice` null: not set. */
@@ -218,17 +283,20 @@ export interface OfficialLineCallVoiceSettings {
   localModel: typeof VOICE_LOCAL_MODELS[number];
   /** A voice name, or `default`. */
   ttsVoice: string;
+  /** `gpu` uses the CUDA program when it is installed; the CPU program otherwise. */
+  whisperBackend: typeof VOICE_WHISPER_BACKENDS[number];
 }
 export type VoiceSettingName = keyof OfficialLineCallVoiceSettings;
 
 export const DEFAULT_VOICE_SETTINGS: OfficialLineCallVoiceSettings = Object.freeze({
-  route: 'off', answerDelayMs: 5000, outputDevice: null, openaiModel: 'gpt-realtime-2.1-mini', localModel: 'small', ttsVoice: 'default',
+  route: 'off', answerDelayMs: 5000, outputDevice: null, openaiModel: 'gpt-realtime-2.1-mini', localModel: 'small', ttsVoice: 'default', whisperBackend: 'gpu',
 });
 
 const VOICE_KEYS: Record<VoiceSettingName, string> = {
   route: OFFICIAL_LINE_CALL_VOICE_ROUTE_KEY, answerDelayMs: OFFICIAL_LINE_CALL_VOICE_ANSWER_DELAY_KEY,
   outputDevice: OFFICIAL_LINE_CALL_VOICE_OUTPUT_DEVICE_KEY, openaiModel: OFFICIAL_LINE_CALL_VOICE_OPENAI_MODEL_KEY,
   localModel: OFFICIAL_LINE_CALL_VOICE_LOCAL_MODEL_KEY, ttsVoice: OFFICIAL_LINE_CALL_VOICE_TTS_VOICE_KEY,
+  whisperBackend: OFFICIAL_LINE_CALL_VOICE_WHISPER_BACKEND_KEY,
 };
 
 const VOICE_CONTROL_CHARS = new RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]');
@@ -239,6 +307,7 @@ function isVoiceValue(name: VoiceSettingName, value: unknown): boolean {
     case 'answerDelayMs': return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= VOICE_ANSWER_DELAY_MAX_MS;
     case 'openaiModel': return (VOICE_OPENAI_MODELS as readonly unknown[]).includes(value);
     case 'localModel': return (VOICE_LOCAL_MODELS as readonly unknown[]).includes(value);
+    case 'whisperBackend': return (VOICE_WHISPER_BACKENDS as readonly unknown[]).includes(value);
     // The same rule as isValidMediaName of the media client: 1 to 512 characters, no control characters.
     case 'outputDevice': case 'ttsVoice': return typeof value === 'string' && value.length >= 1 && value.length <= 512 && !VOICE_CONTROL_CHARS.test(value);
   }

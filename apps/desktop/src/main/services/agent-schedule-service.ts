@@ -25,9 +25,12 @@ import { NEW_MESSAGES_EMPTY_LINE, evaluateNewMessages, listedText, type NewMessa
 
 export const AGENT_SCHEDULE_TICK_MS = 30_000;
 
+/** Task types whose run sends through the Agent LINE account directly (sendSystemText). */
+const SYSTEM_SEND_TASK_TYPES: readonly string[] = ['message', 'new_messages'];
+
 export type AgentScheduleStore = Pick<AgentScheduleRepository,
   'list' | 'get' | 'create' | 'update' | 'delete' | 'claimDue' | 'markSubmitted' | 'markFailed' | 'markSent' | 'markSendFailed' | 'markSendUnknown' | 'markNoMessages'
-  | 'recoverStale' | 'listRuns' | 'previousSubmittedFor'> & Partial<Pick<AgentScheduleRepository, 'listExternalScoped' | 'updateExternalScoped' | 'deleteExternalScoped'>>;
+  | 'recoverStale' | 'listRuns' | 'previousSubmittedFor'> & Partial<Pick<AgentScheduleRepository, 'claimNow' | 'listExternalScoped' | 'updateExternalScoped' | 'deleteExternalScoped'>>;
 
 export interface AgentScheduleSubmission { provider: AgentProvider; requestId: string; prompt: string; mcpAccountScope?: readonly string[] | null }
 
@@ -61,6 +64,11 @@ export interface AgentScheduleServiceOptions {
   submit: (input: AgentScheduleSubmission) => Promise<{ jobId: string }>;
   /** Sends the text of a system message schedule (no Agent job, no provider). Called only after the claim transaction committed. */
   sendSystemText?: AgentScheduleSystemSender;
+  /**
+   * True when the Agent account is logged in (or there is no Agent account). While it is false, message and new_messages schedules
+   * are not claimed: they stay due and are claimed at the first tick after the login. A failure counts as true. Absent = always claimed.
+   */
+  agentAccountLoggedIn?: () => Promise<boolean>;
   /** The app locale of the system prefix of the new-messages list (default en). */
   locale?: string;
   /** Reads the messages of a window for new_messages schedules (same scope, redaction and audit as a scheduled Agent run). */
@@ -167,28 +175,49 @@ export class AgentScheduleService {
   }
 
   private async runPass(): Promise<void> {
-    const result: AgentScheduleClaimResult = await this.options.store.claimDue(this.now());
-    for (const claim of result.claims) {
-      if (claim.task.type === 'message') { await this.sendSystemMessage(claim); continue; }
-      if (claim.task.type === 'new_messages') { await this.runNewMessages(claim); continue; }
-      try {
-        const prompt = composeScheduledPrompt({
-          title: claim.title, prompt: claim.prompt, task: claim.task, targets: await this.liveTargets(claim.targets),
-          delivery: await this.liveDelivery(claim.delivery),
-          window: computeScheduleWindow({ window: claim.window, recurrence: claim.recurrence, scheduledFor: claim.scheduledFor,
-            previousSubmittedFor: claim.previousSubmittedFor }),
-        });
-        // The scope holds account references; the MCP token resolution turns them into live accounts.
-        const accountScope = claim.externalAccountScope;
-        const job = await this.options.submit({ provider: claim.provider, requestId: scheduleRequestId(claim.scheduleId, claim.scheduledFor), prompt,
-          ...(accountScope != null ? { mcpAccountScope: accountScope } : {}) });
-        await this.options.store.markSubmitted(claim.runId, job.jobId);
-      } catch (error) {
-        this.options.onError?.(error);
-        await this.options.store.markFailed(claim.runId).catch((markError: unknown) => { this.options.onError?.(markError); });
-      }
-    }
+    const check = this.options.agentAccountLoggedIn;
+    const loggedIn = check ? await check().catch(() => true) : true;
+    const result: AgentScheduleClaimResult = loggedIn ? await this.options.store.claimDue(this.now())
+      : await this.options.store.claimDue(this.now(), undefined, { excludeTaskTypes: SYSTEM_SEND_TASK_TYPES });
+    for (const claim of result.claims) await this.executeClaim(claim);
     if (result.changed) this.options.publish?.();
+  }
+
+  /** Runs one claim. A due run and a run-now run use this same path. */
+  private async executeClaim(claim: AgentScheduleClaim): Promise<void> {
+    if (claim.task.type === 'message') { await this.sendSystemMessage(claim); return; }
+    if (claim.task.type === 'new_messages') { await this.runNewMessages(claim); return; }
+    try {
+      const prompt = composeScheduledPrompt({
+        title: claim.title, prompt: claim.prompt, task: claim.task, targets: await this.liveTargets(claim.targets),
+        delivery: await this.liveDelivery(claim.delivery),
+        window: computeScheduleWindow({ window: claim.window, recurrence: claim.recurrence, scheduledFor: claim.scheduledFor,
+          previousSubmittedFor: claim.previousSubmittedFor }),
+      });
+      // The scope holds account references; the MCP token resolution turns them into live accounts.
+      const accountScope = claim.externalAccountScope;
+      const job = await this.options.submit({ provider: claim.provider, requestId: scheduleRequestId(claim.scheduleId, claim.scheduledFor), prompt,
+        ...(accountScope != null ? { mcpAccountScope: accountScope } : {}) });
+      await this.options.store.markSubmitted(claim.runId, job.jobId);
+    } catch (error) {
+      this.options.onError?.(error);
+      await this.options.store.markFailed(claim.runId).catch((markError: unknown) => { this.options.onError?.(markError); });
+    }
+  }
+
+  /**
+   * Runs a schedule now (the run-now button) through the path of a due run, with scheduled_for = now. It does not change the next fire time.
+   * Returns the run id once the claim is recorded; the run ends as in a due run. Throws the claim errors of the store.
+   */
+  async runNow(scheduleId: string): Promise<string> {
+    const check = this.options.agentAccountLoggedIn;
+    const loggedIn = check ? await check().catch(() => true) : true;
+    if (!this.options.store.claimNow) throw new AgentScheduleError('SCHEDULE_NOT_FOUND', 'Schedule not found.');
+    const claim = await this.options.store.claimNow(scheduleId,this.now(), loggedIn, SYSTEM_SEND_TASK_TYPES);
+    this.options.publish?.();
+    await this.executeClaim(claim);
+    this.options.publish?.();
+    return claim.runId;
   }
 
   /**
