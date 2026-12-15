@@ -64,7 +64,11 @@ describe('Agent LINE send contract', () => {
     expect(McpSendToTargetOutputSchema.safeParse({ results: [{ index: 0, status: 'sent' }, { index: 1, status: 'failed', code: 'send_failed' }, { index: 2, status: 'skipped' }] }).success).toBe(true);
     expect(McpSendToTargetOutputSchema.safeParse({ results: [{ index: 0, status: 'denied' }] }).success).toBe(false);
     expect(McpSendToTargetOutputSchema.safeParse({ results: [{ index: 0, status: 'failed', code: 'nope' }] }).success).toBe(false);
-    expect(SendErrorCodeSchema.options).toHaveLength(12);
+    expect(SendErrorCodeSchema.options).toHaveLength(13);
+    expect(SendErrorCodeSchema.options).toContain('not_friend');
+    // A `not_friend` result carries the Agent instruction (bounded like every other result text).
+    expect(McpSendToTargetOutputSchema.safeParse({ results: [{ index: 0, status: 'failed', code: 'not_friend', message: 'x'.repeat(300) }] }).success).toBe(true);
+    expect(McpSendToTargetOutputSchema.safeParse({ results: [{ index: 0, status: 'failed', code: 'not_friend', message: 'x'.repeat(301) }] }).success).toBe(false);
   });
 
   it('accepts an optional bounded detail on a result and refuses an unsafe or long one', () => {

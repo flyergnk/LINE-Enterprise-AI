@@ -588,6 +588,8 @@ export const SendErrorCodeSchema = z.enum([
   'send_source_unavailable', 'send_kind_unsupported', 'send_attachment_unavailable', 'send_file_invalid',
   'send_too_large', 'send_media_unsupported_chat', 'send_limit_exceeded',
   'send_failed', 'send_unknown',
+  /** A direct user MID without a chat that is not a friend of the Agent account (also a group or room member, a blocked contact and the own MID). */
+  'not_friend',
 ]);
 export const SEND_ERROR_CODES = SendErrorCodeSchema.options;
 export type SendErrorCode = z.infer<typeof SendErrorCodeSchema>;
@@ -643,6 +645,8 @@ export const McpSendResultSchema = z.strictObject({
   code: SendErrorCodeSchema.optional(),
   /** Real cause of a failed or unknown item (worker code, upload stage, error class, number, gateway code). Bounded and secret-free. */
   detail: SendDetailSchema.optional(),
+  /** Instruction for the Agent. Present for `not_friend` only. */
+  message: z.string().min(1).max(300).optional(),
 });
 export type McpSendResult = z.infer<typeof McpSendResultSchema>;
 

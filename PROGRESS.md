@@ -133,6 +133,12 @@
 - 文案四語：userToolPolicyInputAria 改下拉語意，新增 userToolPolicyPickerNone／PickerCount／ChipRemove（ja/ko 進 part9）。
 - 測試：ToolsetPicker 9（含目錄 28 名稱與 pattern 驗證）、UserToolPolicySettings 原 5 情境語意保留改新 UI 選擇器；ja/ko coverage＋part9 綠；HermesToolPolicySettings 全域卡片回歸不受影響（其 hermesToolPolicyInputLabel 維持逗號輸入＝本包範圍外）；App.test 245 綠。desktop-i18n 既有 6 失敗經 stash 與 HEAD 比對＝本包前已存在（EN groupAdminRoleHelp 內嵌 /權限、ja/ko 完整度斷言滯留 747），非本包引入。typecheck 全綠。
 
+### 上游 v1.0.556 傳訊對象限制（獨立移植）
+
+- 只移植上游 `6495e14` 的傳訊對象限制：手動文字與附件、Agent 傳送僅接受帳號已有的可傳聊天室，或符合好友資格的新私訊；共同群組成員身分不再足以開新私訊。Agent 新私訊在實際傳送前再次確認資格；系統排程及轉送沿用既有聊天室限制。
+- 保留 Hermes 派工與逐用戶工具白名單；不含 OAuth、MCP 伺服器登記、常駐排程、版本升級或資料庫遷移。
+- 主代理重跑 67 項定向測試及全工作區型別檢查皆通過；獨立 PostgreSQL 搭配假 LINE worker 的核心整合案例通過。較廣的資料庫測試逾時，未列為通過；未向真實 LINE 傳送。
+
 ## 已知缺口（後續包，本輪未做）
 
 - **judge()（包3 已修，commit 1c439ac）**：對 hermes 的 judge 呼叫在 `judge()` 早退 `HERMES_JUDGE_UNSUPPORTED`（在任何 spawn／resolve 之前）。實證依據：Hermes CLI v0.23.6 無真正零工具模式（`-t ''` 落回預設 toolsets、無空／none toolset、`--safe-mode` 保留內建工具），而 judge 契約核心是「零工具」；呼叫端（附件分類、todo judge、turn-review）對 reject 一律安全收斂（不回覆／todo 留 open）。hermes 聊天室的判斷呼叫目前為安全拒絕；若未來 Hermes 提供真正零工具模式，再審實行 hermesJudgeArguments。
