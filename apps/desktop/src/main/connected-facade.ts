@@ -45,6 +45,7 @@ import { AccountSupervisor, LineService } from './services/line-service.js';
 import { ProviderFailoverProbe } from './services/provider-failover-probe.js';
 import type { AgentUpgradeNotice } from './services/agent-upgrade-notice.js';
 import { AgentWorkerService } from './services/agent-worker-service.js';
+import { ProviderModelListService } from './services/provider-model-list.js';
 import { AgentService, type AgentFailover, type AgentRunner, type ConversationTurnsPort, type InternalMcpLauncher } from './services/agent-service.js';
 import { AgentScheduleService } from './services/agent-schedule-service.js';
 import { AgentTaskService } from './services/agent-task-service.js';
@@ -71,7 +72,7 @@ import { TodoCommandService } from './services/todo-command.js';
 import { CodexAssistService } from './services/codex-assist-service.js';
 import { createReplyContextResolver, createSteerAttachmentPreparer } from './services/agent-reply-context.js';
 import { readGlobalPersona, resolveEffectivePersona } from './services/agent-persona.js';
-import { detectNvidiaGpu, OpenAiVoiceKey, VoiceDownloads, type VoiceSettingName } from './services/official-line-call-voice/index.js';
+import { detectNvidiaGpu, isCallResidentKey, OpenAiVoiceKey, VoiceDownloads, type VoiceSettingName } from './services/official-line-call-voice/index.js';
 import { defaultProjectPathPolicy } from './services/project-folder-path.js';
 import { ProjectFolderService } from './services/project-folder-service.js';
 import { ExtensionCommandService } from './services/extension-command.js';
@@ -125,7 +126,7 @@ import { RestartCommandService, type RestartControl } from './services/restart-c
 import { UpdateCommandService, type UpdateControl } from './services/update-command-service.js';
 import { RoomAutomationService, type RoomAutomationTransport } from './services/room-automation.js';
 import { McpService } from './services/mcp-service.js';
-import { DEFAULT_RATE_LIMIT, DEFAULT_SEND_FILE_CHECK_CONFIG, SlidingWindowRateLimiter, checkSendFile, createApprovalBroker, createOfficialLineUiService, createSendLogger, createSendQueue,
+import { DEFAULT_RATE_LIMIT, DEFAULT_SEND_FILE_CHECK_CONFIG, SlidingWindowRateLimiter, checkSendFile, createApprovalBroker, createOfficialLineUiService, createSendExpectations, createSendLogger, createSendQueue,
   createSendRecheck, createUiaLock, deleteMessage, findChat, playVoiceTest, sendItems, settingChangeCode, type ApprovalBroker, type DeleteMessageDeps, type DeleteMessageRequest, type FindChatDeps,
   type FindChatRequest, type OfficialLineUiService, type SendItemsDeps, type SendItemsRequest } from './services/official-line-control/index.js';
 import { isOfficialLineControlRequest, handleOfficialLineControlRequest } from './facade/ipc-dispatch/official-line-control.js';
@@ -135,7 +136,7 @@ import { createAgentLineCallWiring, type AgentLineCallWiring } from './agent-lin
 import { createAgentCallJobProvider, type AgentCallGateway } from './services/agent-line-call/index.js';
 import { callFailureDetail, createOfficialLineCallWiring, resolveOfficialLineMediaResourceRoot, type OfficialLineCallWiring } from './official-line-call-wiring.js';
 import { createChatWindowFinder, createDeleteAction, createEnvironmentChecker, createFileDialogSender, createImagePaster, createLineWindowReader, createResultChecker, createSendAction,
-  createStateChecker, createUiaClient, type LineWindowRect } from './services/official-line-uia/index.js';
+  createMainWindowRestoringChecker, createStateChecker, createUiaClient, type LineWindowRect } from './services/official-line-uia/index.js';
 import { AgentApprovalBroker } from './services/agent-approval-broker.js';
 import { resolveWritePathEvidence } from './services/write-path-evidence.js';
 import { McpHttpServer } from './services/mcp-http-server.js';
@@ -337,6 +338,8 @@ export interface ConnectedFacadeOptions {
   secretStore?: SecretStore;
   /** Updates PATH of the Main process from the registry, so a CLI installed after the app started is found by the status checks. */
   refreshProcessEnvironment?: () => Promise<void>;
+  /** Called after the call voice route setting was written. Main uses it to run the environment check again. */
+  onVoiceRouteChanged?: () => void;
   /** Support for CHROMEOS login: the ltsm asset service, the native folder picker and the Chrome Web Store opener. If absent, CHROMEOS is not available. */
   chromeLogin?: { ltsm: ChromeLtsmControl; chooseFolder(): Promise<string | null>; openStore(url: string): Promise<void> };
   audit?: OperationalAudit & { listEvents?: (limit?: number, onUpdate?: (result: AuditEventsReadResult) => void, since?: string) => Promise<AuditEventsReadResult>; waitForReadDrain?: () => Promise<void>;
@@ -709,6 +712,8 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
   let stopMcpHttpServer: () => Promise<void> = async () => undefined;
   let stopAcpBots: () => Promise<void> = async () => undefined;
   let agentService!: AgentService;
+  // The provider model lists for the settings page and the schedule form (cached for the run of the app). AGY runs `agy models` through the bridge.
+  const providerModelList = new ProviderModelListService({ agyModels: () => agentService.listAgyModels() });
   // The app workers of the Codex main Agent (late bound: the MCP service and the Agent service are built before it).
   const agentWorkerRepository = new AgentWorkerRepository(options.pool);
   let agentWorkerService!: AgentWorkerService;
@@ -1416,7 +1421,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     const findDeps: FindChatDeps = {
       store, isAccountVerified,
       rateLimiter, lock: officialLineUiaLock,
-      environment: createEnvironmentChecker(uiaClient), finder: createChatWindowFinder(uiaClient, OFFICIAL_LINE_UIA_CONFIG.chatWindow),
+      environment: createMainWindowRestoringChecker(createEnvironmentChecker(uiaClient), uiaClient), finder: createChatWindowFinder(uiaClient, OFFICIAL_LINE_UIA_CONFIG.chatWindow),
       config: { expectation: expectationConfig, permission: {} },
       // The operational audit has failure and fixed-action events only, so a failed step is logged with a bounded machine slug as detail
       // (stage, code, cause, route, searchCode, elapsed ms; never a title, chat id or message text). A step that succeeds is not logged.
@@ -1484,9 +1489,11 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
       store, isAccountVerified, rateLimiter, lock: officialLineUiaLock,
       queue: officialQueue, approval: approvalBrokerOfficial, logger: officialLogger, ...frameHooks,
       newCallId: () => randomUUID(),
+      // The send mark: the row of each item is written before its UIA action; the external monitor ingest matches the stored message to it.
+      expectations: createSendExpectations(store),
       inspectFile: (filePath) => checkSendFile(filePath, { ...DEFAULT_SEND_FILE_CHECK_CONFIG, protectedRoots: options.officialLineProtectedRoots ?? [] }),
       recheck: createSendRecheck(store, {}),
-      environment: createEnvironmentChecker(sendClient), finder: createChatWindowFinder(sendClient, OFFICIAL_LINE_UIA_CONFIG.chatWindow),
+      environment: createMainWindowRestoringChecker(createEnvironmentChecker(sendClient), sendClient), finder: createChatWindowFinder(sendClient, OFFICIAL_LINE_UIA_CONFIG.chatWindow),
       stateChecker: createStateChecker(sendClient), sendAction,
       resultChecker: { check: (...args) => textChecker.check(...args), checkMedia: (...args) => mediaChecker.checkMedia(...args) },
       imagePaster, fileSender,
@@ -1504,7 +1511,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
       store, isAccountVerified, rateLimiter, lock: officialLineUiaLock, queue: officialQueue, approval: approvalBrokerOfficial, logger: officialLogger, ...frameHooks,
       newCallId: () => randomUUID(),
       recheck: createSendRecheck(store, OFFICIAL_LINE_DELETE_CONFIG.permission, 'delete'),
-      environment: createEnvironmentChecker(sendClient), finder: createChatWindowFinder(sendClient, OFFICIAL_LINE_UIA_CONFIG.chatWindow),
+      environment: createMainWindowRestoringChecker(createEnvironmentChecker(sendClient), sendClient), finder: createChatWindowFinder(sendClient, OFFICIAL_LINE_UIA_CONFIG.chatWindow),
       deleteAction: createDeleteAction(deleteClient, OFFICIAL_LINE_DELETE_CONFIG.deleteAction),
       config: { lookup: { ...OFFICIAL_LINE_DELETE_CONFIG.lookup, expectation: expectationConfig, format: OFFICIAL_LINE_UIA_CONFIG.chatWindow.format },
         permission: OFFICIAL_LINE_DELETE_CONFIG.permission, callDeadlineMs: OFFICIAL_LINE_SEND_CONFIG.callDeadlineMs },
@@ -1539,13 +1546,18 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
         const media = () => createMediaClient({ resourceRoot: mediaRoot });
         return {
           settings: { getVoiceSettings: () => calls.getVoiceSettings(),
-            setVoiceSetting: (name: VoiceSettingName, value: string | number) => calls.setVoiceSetting(name, value as never) },
+            setVoiceSetting: async (name: VoiceSettingName, value: string | number) => {
+              await calls.setVoiceSetting(name, value as never);
+              if (name === 'route') { try { options.onVoiceRouteChanged?.(); } catch { /* the event never changes the result of a written setting */ } }
+            } },
           key: voiceKey, downloads: voiceDownloads,
           gpu: () => detectNvidiaGpu(),
           listVoices: () => media().listVoicesResult(),
           playText: (voice: string, deviceId: string) => playVoiceTest(media(), voice, deviceId, OFFICIAL_LINE_VOICE_TEST_TEXT),
-          onVoiceChanged: () => { officialLineCallWiring?.verifyVoiceModel(); },
+          // The Agent account call reads the same voice settings: a changed route or call model replaces its warm call process.
+          onVoiceChanged: () => { officialLineCallWiring?.verifyVoiceModel(); agentLineCallWiring?.refreshWarm(); },
           callActive: () => officialLineCallWiring?.callActive() ?? false,
+          checkReady: () => officialLineCallWiring?.checkVoiceReady() ?? Promise.resolve(null),
         };
       })() } : {}),
       // A written change of a level, of the default level, of the stop switch or of a call setting: one operational audit row, codes only (levels,
@@ -1944,6 +1956,9 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     createReplyContextResolver({ database: options.pool, attachments: { resolveReadyPath: (attachmentId) => attachmentService.resolveReadyPath(attachmentId),
       downloadById: (attachmentId, signal) => attachmentService.downloadById(attachmentId, signal) } }),
     { accountSources, failover, scheduleResident: { plan: (sourceRequestId) => agentSchedules.residentPlan(sourceRequestId) }, attachmentAutoAttemptLimit: () => runtimeSettings.get('conversationSettings').attachmentAutoAttemptLimit, tasks: new AgentTaskRepository(options.pool), ...(options.agentUpgradeNotice ? { upgradeNotice: options.agentUpgradeNotice } : {}), residentTurnTimeoutMs: agentRuntime.turnTimeoutSeconds * 1000, residentStallMs: agentRuntime.turnStallSeconds * 1000,
+      // The model of a schedule job (read when the job starts) and the default model of each provider (Settings → Agent accounts).
+      resolveScheduleModel: (sourceRequestId) => agentSchedules.runModel(sourceRequestId),
+      resolveProviderDefaultModels: () => settings.getProviderDefaultModels(),
       // Decision D1: a job with a committed LINE send is never replayed by the self-heal.
       committedLineSends: (jobId) => messages.countJobLineSends(jobId),
       // The Claude sub-agents of a LINE main Agent job (agent_workers).
@@ -2015,11 +2030,13 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
   const unsubscribeResidentClosed = options.agent.onResidentClosed?.(({ key }) => { internalMcpLauncher.releaseResident?.(key); agentService.forgetRelayTarget(key); });
   if (typeof unsubscribeResidentClosed === 'function') startupCleanup.add(unsubscribeResidentClosed);
   // A result that no LINE job started (a background sub-agent finished) goes to the chat of the last completed LINE job of that resident.
-  options.agent.setRelayTarget?.((key) => agentService.hasRelayTarget(key));
+  // A call resident key is a relay target too: its call Agent takes the result of a background sub-agent and the call speaks it.
+  options.agent.setRelayTarget?.((key) => isCallResidentKey(key) || agentService.hasRelayTarget(key));
   const unsubscribeAutonomousReply = options.agent.onAutonomousReply?.((event) => { void agentService.relayAutonomousReply(event); });
   if (typeof unsubscribeAutonomousReply === 'function') startupCleanup.add(unsubscribeAutonomousReply);
   // A background Claude sub-agent of a LINE main Agent job: register it, close it when it ends, mark it interrupted when its process closes.
-  const unsubscribeSubagent = options.agent.onSubagentEvent?.((event) => { void agentService.handleSubagentEvent(event); });
+  // A call sub-agent has no job row (the call Agent traces it itself), so the worker registry skips it.
+  const unsubscribeSubagent = options.agent.onSubagentEvent?.((event) => { if (!isCallResidentKey(event.key)) void agentService.handleSubagentEvent(event); });
   if (typeof unsubscribeSubagent === 'function') startupCleanup.add(unsubscribeSubagent);
   // The idle and capacity reap of a resident process (CliTalkAgent stream_json_host.rs reap_idle_sessions): Auto-Slim (when its transcript or turn
   // count is over the limit, forget the stored provider session id, so the next turn starts a new, small session instead of a resume), the
@@ -2964,6 +2981,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
         publishSnapshot: () => publishSnapshot,
         attachmentService: () => attachmentService,
         agentService: () => agentService,
+        modelList: () => providerModelList,
       });
       if (isLineAccountRequest(request)) return await handleLineAccountRequest(request, {
         supervisor, accounts, settings, runtimeSettings, externalMonitor, externalImportProgress, adminPairings, loginAttempts,

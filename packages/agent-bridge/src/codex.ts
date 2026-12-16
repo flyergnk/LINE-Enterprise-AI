@@ -1,4 +1,4 @@
-import {toolApprovalMode,type AgentEvent,type AgentRunRequest} from '@line-agent/contracts';
+import {isValidProviderModelId,toolApprovalMode,type AgentEvent,type AgentRunRequest} from '@line-agent/contracts';
 import {asIdentifier,asObject,asText,asUsage} from './jsonl.js';
 import {classifyProviderFailure} from './failure.js';
 import {codexMcpOverrides} from './mcp.js';
@@ -76,10 +76,7 @@ export function codexArguments(request:AgentRunRequest,workspace:string,options:
 }
 /** CliTalkAgent `normalize_model_for_provider` (Codex): 1-128 characters, `[A-Za-z0-9._:/-]`, and not a Claude alias. */
 export function isValidCodexModel(value:string):boolean {
-  const model=value.trim();
-  if(model.length<1||model.length>128) return false;
-  if(['haiku','sonnet','opus'].includes(model.toLowerCase())) return false;
-  return /^[A-Za-z0-9._:/-]+$/.test(model);
+  return isValidProviderModelId(value);
 }
 /** CliTalkAgent `should_retry_without_resume` (Codex): the saved thread is gone. */
 export function codexResumeNotFound(text:string):boolean {

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AgentProviderSchema, type AgentProvider } from './agent.js';
 import { ChatTypeSchema } from './account.js';
+import { PROVIDER_MODEL_ID_MAX_LENGTH, providerModelError } from './agent-models.js';
 
 /** Scheduled Agent triggers (docs/architecture/agent-schedules.md). Time math is in-house: no cron dependency. */
 export const AGENT_SCHEDULE_TITLE_MAX = 80;
@@ -391,7 +392,16 @@ export function agentScheduleShapeError(shape: {
   prompt: string; targets: readonly AgentScheduleTarget[]; task: AgentScheduleTask; delivery?: AgentScheduleDelivery | undefined; recurrence?: AgentScheduleRecurrence | undefined;
   /** The resident option. An absent provider is not checked (a patch without a provider is checked on the merged shape). */
   provider?: AgentProvider | undefined; resident?: boolean | undefined; residentRestartHours?: number | null | undefined;
+  /** The schedule model. An absent provider is not checked for the format; a system message never has a model. */
+  model?: string | null | undefined;
 }): string | null {
+  if (shape.model != null) {
+    if (shape.task.type === 'message') return 'A system message has no model';
+    if (shape.provider !== undefined) {
+      const modelError = providerModelError(shape.provider, shape.model);
+      if (modelError) return modelError;
+    }
+  }
   const keys = new Set(shape.targets.map(scheduleTargetKey));
   if (keys.size !== shape.targets.length) return 'Targets must be unique';
   if (shape.resident === true) {
@@ -436,10 +446,11 @@ const shapeRefine = (shape: {
   delivery?: AgentScheduleDelivery | undefined;
   recurrence?: AgentScheduleRecurrence | undefined;
   provider?: AgentProvider | undefined; resident?: boolean | undefined; residentRestartHours?: number | null | undefined;
+  model?: string | null | undefined;
 }, ctx: z.RefinementCtx) => {
   const message = agentScheduleShapeError({ prompt: shape.prompt ?? '', targets: shape.targets ?? [], task: shape.task ?? { type: 'custom' },
     delivery: shape.delivery ?? { mode: 'primary_admin' }, recurrence: shape.recurrence,
-    provider: shape.provider, resident: shape.resident, residentRestartHours: shape.residentRestartHours });
+    provider: shape.provider, resident: shape.resident, residentRestartHours: shape.residentRestartHours, model: shape.model });
   if (message) ctx.addIssue({ code: 'custom', message });
 };
 
@@ -448,6 +459,8 @@ export const AgentScheduleSchema = z.strictObject({
   title: z.string().min(1).max(AGENT_SCHEDULE_TITLE_MAX),
   prompt: z.string().max(AGENT_SCHEDULE_PROMPT_MAX),
   provider: AgentProviderSchema,
+  /** The model of this schedule; null = the default model of the provider (settings page), else the CLI default. */
+  model: z.string().min(1).max(PROVIDER_MODEL_ID_MAX_LENGTH).nullable(),
   recurrence: AgentScheduleRecurrenceSchema,
   timezone: AgentScheduleTimezoneSchema,
   targets: z.array(AgentScheduleTargetSchema).max(AGENT_SCHEDULE_MAX_TARGETS),
@@ -494,6 +507,8 @@ const scheduleFields = {
   title: z.string().trim().min(1).max(AGENT_SCHEDULE_TITLE_MAX),
   prompt: z.string().trim().max(AGENT_SCHEDULE_PROMPT_MAX),
   provider: AgentProviderSchema,
+  /** null = the default model of the provider. The UI sets it; the MCP tools never do. */
+  model: z.string().trim().min(1).max(PROVIDER_MODEL_ID_MAX_LENGTH).nullable(),
   recurrence: AgentScheduleRecurrenceSchema,
   timezone: AgentScheduleTimezoneSchema,
   targets: z.array(AgentScheduleTargetSchema).max(AGENT_SCHEDULE_MAX_TARGETS),
@@ -511,6 +526,8 @@ export const AgentScheduleCreateInputSchema = z.strictObject({
   title: scheduleFields.title,
   prompt: scheduleFields.prompt.default(''),
   provider: scheduleFields.provider,
+  /** Absent = null (default model). */
+  model: scheduleFields.model.optional(),
   recurrence: scheduleFields.recurrence,
   timezone: scheduleFields.timezone.default(AGENT_SCHEDULE_DEFAULT_TIMEZONE),
   targets: scheduleFields.targets.default([]),
@@ -529,6 +546,7 @@ export const AgentScheduleUpdatePatchSchema = z.strictObject({
   title: scheduleFields.title.optional(),
   prompt: scheduleFields.prompt.optional(),
   provider: scheduleFields.provider.optional(),
+  model: scheduleFields.model.optional(),
   recurrence: scheduleFields.recurrence.optional(),
   timezone: scheduleFields.timezone.optional(),
   targets: scheduleFields.targets.optional(),

@@ -22,14 +22,14 @@ function render(ui: React.ReactNode, locale: 'en' | 'zh-TW' = 'zh-TW') {
 
 const target = (chatId: string, title: string, chatType: AgentScheduleTarget['chatType'] = 'group'): AgentScheduleTarget => ({ accountId: 'agent-1', chatType, chatId, title });
 const base: AgentSchedule = {
-  scheduleId: '11111111-1111-4111-8111-111111111111', title: '晨間提醒', prompt: '整理待辦', provider: 'claude',
+  scheduleId: '11111111-1111-4111-8111-111111111111', title: '晨間提醒', prompt: '整理待辦', provider: 'claude', model: null,
   recurrence: { kind: 'daily', time: '09:00' }, timezone: 'Asia/Taipei', targets: [], task: { type: 'custom' }, window: { mode: 'since_last_run' },
   delivery: { mode: 'record_only' }, enabled: true, jitterMinutes: 0, resident: false, residentRestartHours: null, execution: 'agent', mayUseLlm: true, nextFireAt: '2026-10-29T01:00:00.000Z', lastFireAt: '2026-10-28T01:00:00.000Z', lastOutcome: 'submitted',
   createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z',
 };
 const withId = (n: number, patch: Partial<AgentSchedule>): AgentSchedule => ({ ...base, scheduleId: `${n}${n}${n}${n}${n}${n}${n}${n}-1111-4111-8111-111111111111`, ...patch });
 
-type Handlers = { events?: unknown[]; schedules?: AgentSchedule[]; runs?: AgentScheduleRun[]; targets?: AgentScheduleTargetOption[]; defaultProvider?: 'codex' | 'claude'; providers?: ProviderStatus[]; create?: unknown; update?: unknown; remove?: unknown };
+type Handlers = { events?: unknown[]; schedules?: AgentSchedule[]; runs?: AgentScheduleRun[]; targets?: AgentScheduleTargetOption[]; defaultProvider?: 'codex' | 'claude'; providers?: ProviderStatus[]; create?: unknown; update?: unknown; remove?: unknown; reorder?: unknown; runNow?: unknown };
 function setup(handlers: Handlers = {}) {
   let listener: ((event: IpcEvent) => void) | null = null;
   const ok = (type: string) => ({ type, requestId: 'r', ok: true, schedule: base });
@@ -41,6 +41,8 @@ function setup(handlers: Handlers = {}) {
     createAgentSchedule: vi.fn(async () => handlers.create ?? ok('createAgentSchedule')),
     updateAgentSchedule: vi.fn(async () => handlers.update ?? ok('updateAgentSchedule')),
     deleteAgentSchedule: vi.fn(async () => handlers.remove ?? { type: 'deleteAgentSchedule', requestId: 'r', ok: true }),
+    agentScheduleReorder: vi.fn(async () => handlers.reorder ?? { type: 'agentScheduleReorder', requestId: 'r', ok: true }),
+    agentScheduleRunNow: vi.fn(async () => handlers.runNow ?? { type: 'agentScheduleRunNow', requestId: 'r', ok: true, runId: 'run-1' }),
     onEvent: vi.fn((callback: (event: IpcEvent) => void) => { listener = callback; return () => { listener = null; }; }),
   } as unknown as DesktopApi;
   const onNotice = vi.fn();
@@ -75,7 +77,7 @@ describe('Schedules list', () => {
       withId(5, { title: '明年', nextFireAt: '2027-01-05T01:30:00.000Z', timezone: 'Asia/Tokyo' }),
     ] });
     const table = await screen.findByRole('table', { name: '排程列表' });
-    expect(within(table).getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['名稱', '執行時間', '目標', '狀態']);
+    expect(within(table).getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['順序', '名稱', '執行時間', '目標', '狀態']);
     const items = within(table).getAllByRole('row').slice(1);
     expect(items).toHaveLength(5);
     expect(within(items[0]!).getByText('晨間提醒')).toBeTruthy();
@@ -115,7 +117,7 @@ describe('Schedules list', () => {
     setup({ schedules: [base] });
     const table = await screen.findByRole('table', { name: '排程列表' });
     const cols = Array.from(table.querySelectorAll('colgroup > col'), (col) => (col as HTMLElement).style.width);
-    expect(cols).toEqual(['', '96px', '120px', '96px']);
+    expect(cols).toEqual(['36px', '', '96px', '120px', '96px']);
   });
 
   it('shows the administrator as the target of a community schedule', async () => {
@@ -173,6 +175,82 @@ describe('Schedules list', () => {
     await waitFor(() => expect(api.deleteAgentSchedule).toHaveBeenCalledWith(base.scheduleId));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(screen.queryByRole('dialog', { name: '編輯排程' })).toBeNull();
+  });
+
+  const endedOnce = (n: number, title: string) => withId(n, { title, recurrence: { kind: 'once', at: '2026-10-20T09:00' }, enabled: false, nextFireAt: null, lastFireAt: '2026-10-20T01:00:00.000Z', lastOutcome: 'submitted' });
+
+  it('splits the list into the 進行中 and 已結束 tabs and switches between them', async () => {
+    setup({ schedules: [base, endedOnce(2, '舊的一次性'), withId(3, { title: '停用週期', enabled: false, nextFireAt: null })] });
+    const tabs = await screen.findAllByRole('tab');
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['進行中（2）', '已結束（1）']);
+    expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tablist').className).toContain('settings-tabs');
+    expect(screen.getByRole('button', { name: '編輯「停用週期」' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '編輯「舊的一次性」' })).toBeNull();
+    fireEvent.click(tabs[1]!);
+    expect(tabs[1]!.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('button', { name: '編輯「舊的一次性」' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '編輯「晨間提醒」' })).toBeNull();
+    expect(screen.getByRole('button', { name: '刪除全部' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /移動/ })).toBeNull();
+    fireEvent.click(tabs[0]!);
+    expect(screen.getByRole('button', { name: '編輯「晨間提醒」' })).toBeTruthy();
+  });
+
+  it('shows an empty state in the 已結束 tab', async () => {
+    setup({ schedules: [base] });
+    fireEvent.click((await screen.findAllByRole('tab'))[1]!);
+    expect(screen.getByText('沒有已結束的排程。')).toBeTruthy();
+  });
+
+  it('saves the full active order after a drop and after an arrow key on the handle', async () => {
+    const a = withId(1, { title: '甲' }), b = withId(2, { title: '乙' }), c = withId(3, { title: '丙' });
+    const { api } = setup({ schedules: [a, b, c, endedOnce(4, '舊的')] });
+    const table = await screen.findByRole('table', { name: '排程列表' });
+    const rows = () => within(table).getAllByRole('row').slice(1);
+    fireEvent.dragStart(rows()[0]!);
+    fireEvent.dragOver(rows()[2]!);
+    fireEvent.drop(rows()[2]!);
+    await waitFor(() => expect(api.agentScheduleReorder).toHaveBeenCalledWith([b.scheduleId, c.scheduleId, a.scheduleId]));
+    expect(rows().map((row) => within(row).getByRole('button', { name: /^編輯/ }).textContent)).toEqual(['乙', '丙', '甲']);
+    await waitFor(() => expect(rows()[0]!.getAttribute('draggable')).toBe('true'));
+    fireEvent.keyDown(within(rows()[2]!).getByRole('button', { name: /移動「甲」/ }), { key: 'ArrowUp' });
+    await waitFor(() => expect(api.agentScheduleReorder).toHaveBeenLastCalledWith([b.scheduleId, a.scheduleId, c.scheduleId]));
+  });
+
+  it('reloads and shows the reason when the order is stale', async () => {
+    const a = withId(1, { title: '甲' }), b = withId(2, { title: '乙' });
+    const { api } = setup({ schedules: [a, b], reorder: { type: 'error', requestId: 'r', code: 'SCHEDULE_ORDER_STALE', message: 'x' } });
+    const table = await screen.findByRole('table', { name: '排程列表' });
+    fireEvent.keyDown(within(within(table).getAllByRole('row')[1]!).getByRole('button', { name: /移動/ }), { key: 'ArrowDown' });
+    expect(await screen.findByText('排程清單已變更，已重新讀取，請再調整一次。')).toBeTruthy();
+    expect(api.listAgentSchedules).toHaveBeenCalledTimes(2);
+  });
+
+  it('has no run-now button in the rows; the editor footer has it left of 取消 with a tooltip', async () => {
+    const { api } = setup({ schedules: [base] });
+    const table = await screen.findByRole('table', { name: '排程列表' });
+    expect(within(table).queryByRole('button', { name: '立即執行' })).toBeNull();
+    const editor = await openEditorOf('晨間提醒');
+    const run = within(editor).getByRole('button', { name: '立即執行' });
+    expect(run.getAttribute('title')).toBe('以已儲存的設定立即執行一次，不改變下次排定時間，結果列在最近執行');
+    const footerButtons = Array.from(editor.querySelectorAll('.schedule-footer button'));
+    expect(footerButtons.indexOf(run)).toBe(footerButtons.findIndex((button) => button.textContent === '取消') - 1);
+    fireEvent.click(run);
+    const dialog = await screen.findByRole('alertdialog', { name: '立即執行' });
+    expect(dialog.textContent).toContain('以已儲存的設定立即執行一次，不改變下次排定時間，結果列在最近執行');
+    expect(api.agentScheduleRunNow).not.toHaveBeenCalled();
+    const runsCalls = api.listAgentScheduleRuns!.mock.calls.length;
+    fireEvent.click(within(dialog).getByRole('button', { name: '立即執行' }));
+    await waitFor(() => expect(api.agentScheduleRunNow).toHaveBeenCalledWith(base.scheduleId));
+    await waitFor(() => expect(api.listAgentScheduleRuns!.mock.calls.length).toBeGreaterThan(runsCalls));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('does not offer run-now in the new-schedule dialog', async () => {
+    setup();
+    const dialog = await openNew();
+    expect(within(dialog).queryByRole('button', { name: '立即執行' })).toBeNull();
   });
 
   it('reloads the list when agentSchedulesChanged arrives', async () => {
@@ -587,7 +665,7 @@ describe('Schedules copy', () => {
     render(<Schedules api={api} defaultProvider="claude" headingRef={React.createRef()} />, 'en');
     expect(await screen.findByText('10/29 09:00')).toBeTruthy();
     expect(screen.getByText('History only')).toBeTruthy();
-    expect(screen.getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Name', 'Runs at', 'Target', 'Status']);
+    expect(screen.getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Order', 'Name', 'Runs at', 'Target', 'Status']);
     expect(screen.getByRole('heading', { name: 'Schedules' })).toBeTruthy();
   });
 });

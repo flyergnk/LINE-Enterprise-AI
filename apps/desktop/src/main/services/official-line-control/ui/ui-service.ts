@@ -117,7 +117,10 @@ export interface OfficialLineUiState {
   accountVerified: boolean;
 }
 
-export interface OfficialLineEnvironmentStatus { supported: boolean; version: string | null; code: string | null; cause: string | null }
+/** `supported` true: the check passed. `profileVersion` and `measured` are set only then. */
+export interface OfficialLineEnvironmentStatus {
+  supported: boolean; version: string | null; profileVersion: string | null; measured: boolean | null; code: string | null; cause: string | null;
+}
 
 export interface OfficialLineUiPending {
   pendingId: string;
@@ -265,13 +268,15 @@ export function createOfficialLineUiService(deps: OfficialLineUiDeps): OfficialL
       let checked;
       try {
         const locked = await deps.lock.runExclusive(() => deps.environment.check(signal), signal);
-        if (!locked.ok) return { supported: false, version: null, code: locked.code, cause: null };
+        if (!locked.ok) return { supported: false, version: null, profileVersion: null, measured: null, code: locked.code, cause: null };
         checked = locked.value;
       } catch (error) {
-        return { supported: false, version: null, code: 'environment_check_failed', cause: causeOf(error) ?? null };
+        return { supported: false, version: null, profileVersion: null, measured: null, code: 'environment_check_failed', cause: causeOf(error) ?? null };
       }
-      if (checked.ok) return { supported: true, version: checked.version, code: null, cause: null };
-      return { supported: false, version: checked.version ?? null, code: checked.code, cause: checked.cause ?? null };
+      if (checked.ok) {
+        return { supported: true, version: checked.version, profileVersion: checked.profileVersion, measured: checked.measured, code: null, cause: null };
+      }
+      return { supported: false, version: checked.version ?? null, profileVersion: null, measured: null, code: checked.code, cause: checked.cause ?? null };
     },
 
     async listChats() {

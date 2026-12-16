@@ -85,7 +85,7 @@ export const CHECKPOINT_TOOL_INSTRUCTION='當你完成一個獨立的任務段�
  * and `--resume` last.
  */
 export function claudeArguments(request:AgentRunRequest,options:{toolHook?:ClaudeToolHook|undefined}={}) {
-  return ['-p','--input-format','text','--output-format','stream-json','--verbose','--include-partial-messages','--append-system-prompt',NO_LOCAL_FILE_MEMORY_RULE,...claudeToolArguments(request,request.mcp?.endpoint,options.toolHook),...(request.resumeSessionId?['--resume',request.resumeSessionId]:[])];
+  return ['-p','--input-format','text','--output-format','stream-json','--verbose','--include-partial-messages','--append-system-prompt',NO_LOCAL_FILE_MEMORY_RULE,...claudeToolArguments(request,request.mcp?.endpoint,options.toolHook),...(request.resumeSessionId?['--resume',request.resumeSessionId]:[]),...(request.model?['--model',request.model]:[])];
 }
 /** The tool that waits inside a run. A LINE run ends instead and gets the result in a new turn. */
 export const CLAUDE_MONITOR_TOOL='Monitor';
@@ -257,6 +257,8 @@ export function claudeToolArguments(request:AgentRunRequest,mcpEndpoint:string|u
  * A result is a failure only when `is_error` is true. After the first terminal event, later events are ignored.
  */
 export class ClaudeEvents {
+  /** `failureDetail`: a failed `result` line gets an identifier-like `detail` (API error kind or result subtype, never message text). */
+  constructor(private readonly options:{failureDetail?:boolean}={}) {}
   private terminal=false;
   private sessionSeen=false;
   private assistantText='';
@@ -309,7 +311,9 @@ export class ClaudeEvents {
       case 'result': {
         this.terminal=true;
         if(data.is_error===true) {
-          events.push(classifyProviderFailure('Claude',claudeResultError(data)));
+          const failure=classifyProviderFailure('Claude',claudeResultError(data));
+          const detail=this.options.failureDetail===true?claudeFailureDetail(data):undefined;
+          events.push(detail!==undefined && failure.type==='failed' && failure.detail===undefined?{...failure,detail}:failure);
           break;
         }
         const result=asText(data.result);
@@ -329,6 +333,19 @@ export class ClaudeEvents {
   }
 }
 const nonBlank=(value:string|undefined)=>value!==undefined && value.trim()?value:undefined;
+const FAILURE_KIND=/^[a-z_]{1,50}$/;
+/**
+ * The fixed kind of a failed `result` line: `api_<error kind>` when the line names an API error kind (`error.type` or a plain `error` identifier),
+ * else `subtype_<result subtype>` (not `success`). Only identifier-like text (`^[a-z_]{1,50}$`) is taken. No message text, no digits.
+ */
+export function claudeFailureDetail(data:Record<string,unknown>):string|undefined {
+  const error=data.error;
+  const kind=typeof error==='string'?error:asObject(error)?.type;
+  if(typeof kind==='string' && FAILURE_KIND.test(kind.toLowerCase()) ) return `api_${kind.toLowerCase()}`;
+  const subtype=data.subtype;
+  if(typeof subtype==='string' && subtype!=='success' && FAILURE_KIND.test(subtype)) return `subtype_${subtype}`;
+  return undefined;
+}
 /** CliTalkAgent `claude_stream_session_id`: a top-level `session_id` or `sessionId`. */
 function claudeSessionId(data:Record<string,unknown>):string|undefined {
   return asIdentifier(data.session_id) ?? asIdentifier(data.sessionId);
@@ -478,6 +495,62 @@ export function claudeSubagentEvent(line:unknown):ClaudeSubagentEvent|undefined 
     if(data.status==='stopped') return {type:'ended',taskId,status:'failed',failureCode:'stopped',chars};
   }
   return undefined;
+}
+/** A finished tool call of the main Agent. `code` is set only with `ok` false: the real code of the error, or `tool_error` when the result has none. */
+export interface ClaudeToolResult {toolName:string;ok:boolean;code?:string}
+const TOOL_ERROR_CODE=/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
+/** The code of a failed tool result: a `code` field of a JSON text, or a `code: <value>` text. It never reads other text. */
+function claudeToolErrorCode(content:unknown):string {
+  const texts:string[]=[];
+  if(typeof content==='string') texts.push(content);
+  else if(Array.isArray(content)) for(const block of content) {const text=asText(asObject(block)?.text);if(text!==undefined) texts.push(text);}
+  for(const text of texts) {
+    let parsed:unknown;
+    try {parsed=JSON.parse(text);} catch {parsed=undefined;/* Not JSON: the text pattern below. */}
+    if(parsed!==undefined) {
+      // A JSON text gives its `code` field only; a field that is not a code gives tool_error.
+      const code=asObject(parsed)?.code;
+      if(typeof code==='string'&&TOOL_ERROR_CODE.test(code)) return code;
+      continue;
+    }
+    const match=/\bcode["']?\s*[:=]\s*["']?([A-Za-z][A-Za-z0-9_.:-]{0,63})/.exec(text);
+    if(match?.[1]) return match[1];
+  }
+  return 'tool_error';
+}
+/**
+ * Pairs the `tool_use` blocks of the main Agent (`assistant` lines) with their `tool_result` blocks (`user` lines).
+ * A line of a sub-agent (`parent_tool_use_id` set) is skipped. It keeps no input and no output text.
+ */
+export class ClaudeToolTracker {
+  private readonly names=new Map<string,string>();
+  accept(value:unknown):ClaudeToolResult[] {
+    const data=asObject(value);
+    if(!data) return [];
+    if(data.parent_tool_use_id!==undefined&&data.parent_tool_use_id!==null) return [];
+    if(data.type==='assistant') {
+      for(const block of claudeToolUseBlocks(data)) {
+        const id=asIdentifier(block.id);
+        const name=asText(block.name);
+        if(id!==undefined&&name!==undefined) this.names.set(id,name);
+      }
+      return [];
+    }
+    if(data.type!=='user') return [];
+    const content=claudeContent(data);
+    if(!Array.isArray(content)) return [];
+    const results:ClaudeToolResult[]=[];
+    for(const raw of content) {
+      const block=asObject(raw);
+      if(block?.type!=='tool_result') continue;
+      const id=asIdentifier(block.tool_use_id);
+      const toolName=id===undefined?undefined:this.names.get(id);
+      if(id===undefined||toolName===undefined) continue;
+      this.names.delete(id);
+      results.push(block.is_error===true?{toolName,ok:false,code:claudeToolErrorCode(block.content)}:{toolName,ok:true});
+    }
+    return results;
+  }
 }
 /** CliTalkAgent `claude_stream_result_text` and `claude_stream_result_error`: the text and error flag of a `result` line, or undefined for any other line. */
 export function claudeResultOf(line:unknown):{text:string;isError:boolean;subtype?:string}|undefined {

@@ -23,7 +23,7 @@ export const claudePermissionPromptToolName=`mcp__${LINEJS_MCP_SERVER}__request_
  * codex_assist is offered to the desktop operator, the Primary Admin and a task job.
  * delete_files and save_message_attachment are offered only to a LINE job that has at least one writable folder (a writable project folder, or its chat folder with chat_folder.write).
  * send_to_target is also offered to a whitelisted member, with the project folder files of its own chat only (list_send_targets is not).
- * official_line_find_chat, official_line_send, official_line_delete_message and the six official_line call tools are offered to the desktop operator (internal:ui) and to the Primary Admin (internal:primary_admin:*) only, and only when the official LINE control module is present.
+ * official_line_find_chat, official_line_send and official_line_delete_message are offered to the desktop operator (internal:ui), the Primary Admin (internal:primary_admin:*), a schedule job (internal:schedule) and a task job (internal:task:<taskId>); the six official_line call tools to the desktop operator and the Primary Admin only. All of them only when the official LINE control module is present.
  * A Claude subagent inherits these tools; the Claude tool hook denies a call of an official_line_* tool that has an agent_id.
  * task_create, task_answer, task_list, task_get, task_cancel, task_events and task_update are offered to the desktop operator (internal:ui) and to the Primary Admin
  * (internal:primary_admin:*). task_get, task_events, task_stage, task_trigger_set, task_trigger_remove, task_ask, task_close, task_note_set and task_note_remove are offered to a task job

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { diagnosticFailure, toolApprovalMode, type ResumeSessionValidationResult, type SafeDiagnostic } from '@line-agent/contracts';
+import { diagnosticFailure, resolveRunModel, toolApprovalMode, type ProviderDefaultModels, type ResumeSessionValidationResult, type SafeDiagnostic } from '@line-agent/contracts';
 import { runSegments, SegmentJobState, type SegmentPlanPort, type SegmentRunnerDeps } from './codex-segments.js';
 import { AGENT_ROOM_KEY, AGENT_SCHEDULE_QUEUE_KEY, AGENT_TASK_QUEUE_KEY, AGENT_WORKER_LIMITS, AGENT_WORKER_QUEUE_KEY, isAgentScheduleQueueKey, isAgentTaskQueueKey, isAgentWorkerQueueKey, type AgentTaskStatus, AGENT_STATUS_ROTATION_INTERVAL_SECONDS_MAX, AGENT_STATUS_ROTATION_INTERVAL_SECONDS_MIN, AgentProviderSchema, type AgentAttachmentUpload, type AgentEvent, type AgentProvider, type AgentRunRequest, type ReplyConversationKey } from '@line-agent/contracts';
 import { fileDownloadedPrompt } from './attachment-follow-up.js';
@@ -117,6 +117,8 @@ export interface AgentRunner {
    */
   run(request: AgentRunRequest, options?: { timeoutMs?: number; systemPrompt?: string; judge?: boolean }): AsyncIterable<AgentEvent>;
   queryQuota?(provider: AgentProvider, account?: AgentAccountRef): Promise<unknown>;
+  /** The models of `agy models` (30 s limit). A failure is a result with a fixed code, never a throw. */
+  listAgyModels?(): Promise<{ ok: true; models: Array<{ id: string; name: string }> } | { ok: false; code: 'model_list_unavailable' | 'model_list_timeout' | 'model_list_bad_output'; cause: string }>;
   /** Resolves only after the owned process tree has exited. */
   cancel(jobId: string): Promise<void>;
   /** Called with +1 before and -1 after every MCP tool call of the job. */
@@ -222,9 +224,13 @@ export interface AgentServiceResidentOptions {
    * The Claude model alias that the chat of a job chose with /model; null follows the bridge default (opus).
    * A change of the model changes the arguments hash, so the bridge replaces the process with --resume.
    */
-  resolveClaudeModel?: (job: ClaimedAgentJob) => Promise<'haiku' | 'sonnet' | 'opus' | null>;
+  resolveClaudeModel?: (job: ClaimedAgentJob) => Promise<'fable' | 'haiku' | 'sonnet' | 'opus' | null>;
   /** The Codex model ID that the chat of a job chose with /model; null follows the Codex default. A resolver error means no model. */
   resolveCodexModel?: (job: ClaimedAgentJob) => Promise<string | null>;
+  /** The provider and the model of the schedule behind a schedule job (request id of the job). Null: not a schedule job or the schedule is gone. */
+  resolveScheduleModel?: (sourceRequestId: string) => Promise<{ provider: AgentProvider; model: string | null } | null>;
+  /** The default model of each provider (app setting `provider_default_models`). A resolver error means no default. */
+  resolveProviderDefaultModels?: () => Promise<ProviderDefaultModels>;
   /**
    * The CLI account sources (P4). A chat session binds the default source on its first run and keeps it (CliTalkAgent chat.rs 3128-3166);
    * a schedule run uses the effective default. Without it every job runs on the system source of its provider.
@@ -946,6 +952,33 @@ export class AgentService {
         return parsed !== null && parsed.scheduleId === scheduleId && parsed.epoch < epoch;
       });
     } catch (error) { this.reportFailure('execute', error); }
+  }
+
+  /**
+   * The model of one turn, by the provider that really runs the job (`job.provider`, also after a provider switch):
+   * the model of the job itself (chat `/model`, schedule model), then the default model of that provider, then none (CLI default).
+   * A schedule model of another provider (the run switched provider) is not carried over. A resolver error means no value from that resolver.
+   * `judge.ts` has a fixed model and does not use this method.
+   */
+  private async resolveJobModel(job: ClaimedAgentJob): Promise<string | undefined> {
+    const options = this.residentOptions;
+    let jobModel: string | null = null;
+    try {
+      if (job.provider === 'claude' && options.resolveClaudeModel) jobModel = await options.resolveClaudeModel(job);
+      else if (job.provider === 'codex' && options.resolveCodexModel) jobModel = await options.resolveCodexModel(job);
+    } catch (error) { this.reportFailure('prepare', error, job.jobId); }
+    if (!jobModel && job.sourceType === 'schedule' && job.sourceRequestId && options.resolveScheduleModel) {
+      try {
+        const schedule = await options.resolveScheduleModel(job.sourceRequestId);
+        if (schedule?.model && schedule.provider === job.provider) jobModel = schedule.model;
+      } catch (error) { this.reportFailure('prepare', error, job.jobId); }
+    }
+    let defaults: ProviderDefaultModels | null = null;
+    if (!jobModel && options.resolveProviderDefaultModels) {
+      try { defaults = await options.resolveProviderDefaultModels(); }
+      catch (error) { this.reportFailure('prepare', error, job.jobId); }
+    }
+    return resolveRunModel({ runProvider: job.provider, jobModel, jobModelProvider: null, defaults });
   }
 
   /** After a resident schedule run: closes (or marks stale) the process of the run when its schedule has another epoch now, is not resident, is disabled or is gone. */
@@ -1754,6 +1787,11 @@ export class AgentService {
     return this.bridge.queryQuota(provider, account);
   }
 
+  listAgyModels(): ReturnType<NonNullable<AgentRunner['listAgyModels']>> {
+    if (!this.bridge.listAgyModels) return Promise.resolve({ ok: false, code: 'model_list_unavailable', cause: 'AGY model list is unavailable' });
+    return this.bridge.listAgyModels();
+  }
+
   /** Events of a scheduled run (never room events: the room's own lookup excludes schedule jobs). */
   getScheduleJobEvents(jobId: string): Promise<AgentEvent[]> {
     return this.agents.listJobEvents(AGENT_SCHEDULE_QUEUE_KEY, jobId);
@@ -2480,14 +2518,10 @@ ${scheduleContext}` : request.prompt;
           if (request.resumeSessionId && !this.bridge.hasResident?.(residentTurn.key) && this.residentOptions.upgradeNotice?.take(request.resumeSessionId)) {
             message = `${agentUpgradeNoticeText(this.residentOptions.upgradeNotice.version)}\n\n${message}`;
           }
-          let model: 'haiku' | 'sonnet' | 'opus' | undefined;
-          // AGY has no model choice (`/model` answers AGY_MODEL_UNSUPPORTED).
-          if (this.residentOptions.resolveClaudeModel && job.provider === 'claude') {
-            try { model = await this.residentOptions.resolveClaudeModel(job) ?? undefined; }
-            catch (error) { this.reportFailure('prepare', error, job.jobId); }
-          }
-          residentTurn = { ...residentTurn, ...(built.systemPrompt ? { systemPrompt: built.systemPrompt } : {}), ...(model ? { model } : {}) };
-          runRequest = { ...request, prompt: message, ...(residentImagePaths.length > 0 ? { imagePaths: residentImagePaths } : {}) };
+          // The model of this turn, by the provider that really runs it: job model, then the provider default, then none.
+          const model = await this.resolveJobModel(job);
+          residentTurn = { ...residentTurn, ...(built.systemPrompt ? { systemPrompt: built.systemPrompt } : {}), ...(model && job.provider === 'claude' ? { model } : {}) };
+          runRequest = { ...request, prompt: message, ...(model ? { model } : {}), ...(residentImagePaths.length > 0 ? { imagePaths: residentImagePaths } : {}) };
         }
         if ((codexOneShot || agyOneShot) && switchedFrom && !runRequest.resumeSessionId && !job.turnId) {
           try {
@@ -2498,9 +2532,9 @@ ${scheduleContext}` : request.prompt;
         if (codexOneShot && runRequest.resumeSessionId && this.residentOptions.upgradeNotice?.take(runRequest.resumeSessionId)) {
           runRequest = { ...runRequest, prompt: `${agentUpgradeNoticeText(this.residentOptions.upgradeNotice.version)}\n\n${runRequest.prompt}` };
         }
-        if (codexOneShot && this.residentOptions.resolveCodexModel) {
-          try { const codexModel = await this.residentOptions.resolveCodexModel(job); if (codexModel) runRequest = { ...runRequest, model: codexModel }; }
-          catch (error) { this.reportFailure('prepare', error, job.jobId); }
+        if (!residentTurn) {
+          const oneShotModel = await this.resolveJobModel(job);
+          if (oneShotModel) runRequest = { ...runRequest, model: oneShotModel };
         }
         execution.fileAccess = { workspacePath: plan.workspacePath, fileRead: plan.tools.fileRead };
         // A resident job has its own turn timeout; this deadline is only a backstop above it.

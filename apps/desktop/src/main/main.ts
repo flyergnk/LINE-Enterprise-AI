@@ -49,7 +49,9 @@ import { runProcess } from './services/embedded-postgres/process.js';
 import { changeEmbeddedPassword, connectWithPasswordRecovery, passwordFromDatabaseUrl, resetAdminPasswordViaLocalSocket, setRolePassword } from './services/embedded-postgres/password.js';
 import { AgentCliBridge, NodeProcessRunner, agyCwdRoot, cleanupAgyConversations, cleanupAgyCwds } from '@line-agent/agent-bridge';
 import { prepareAgentUpgradeNotice } from './services/agent-upgrade-notice.js';
-import { AccountRepository, AgentRepository, MessageRepository, SettingsRepository, createPool, migrate } from '@line-agent/database';
+import { AccountRepository, AgentRepository, MessageRepository, OfficialLineCallRepository, SettingsRepository, createPool, migrate } from '@line-agent/database';
+import { createMediaClient } from './services/official-line-call/index.js';
+import { resolveOfficialLineMediaResourceRoot } from './official-line-call-wiring.js';
 import { StartupCleanup } from './startup-cleanup.js';
 import { startTrafficLog } from '../../../../packages/line-worker/src/traffic-log.js';
 import { startTrafficLogRetention } from '../../../../packages/line-worker/src/traffic-log-retention.js';
@@ -192,6 +194,7 @@ function getAutoStart(): AutoStartService {
 // Set by initializeServices. The environment check reports `unknown` for these items until they exist.
 let environmentBridge: AgentCliBridge | undefined;
 let environmentLtsm: ChromeLtsmService | undefined;
+let environmentCallSettings: OfficialLineCallRepository | undefined;
 async function initializeLocaleSettings(): Promise<void> {
   localeSettings = createLocaleSettings({ filePath: path.join(app.getPath('userData'), 'app-settings.json'), preferredLanguages: app.getPreferredSystemLanguages() });
   setEffectiveLocaleReader(() => localeSettings?.snapshot().effectiveLocale ?? 'en');
@@ -292,6 +295,7 @@ async function initializeServices(): Promise<void> {
   // CHROMEOS ltsm assets. The verified copies are in userData. A CHROMEOS worker gets only this store root.
   const chromeLtsm = new ChromeLtsmService({ userDataDir: app.getPath('userData') });
   environmentLtsm = chromeLtsm;
+  environmentCallSettings = new OfficialLineCallRepository(pool);
   let officialSnapshotImporter: OfficialSnapshotImporter | undefined;
   let officialSnapshotImporterFailure: ExternalMonitorFailureDetail | undefined;
   // One persisted trust document (app_settings.official_line_build_trust); no timer or watcher.
@@ -457,6 +461,8 @@ async function initializeServices(): Promise<void> {
       clearNotice: () => restartNotices.clear(),
       discardNotice: () => restartNotices.discard(),
     },
+    // The attention mark of the environment check follows the voice route: the page runs the check again.
+    onVoiceRouteChanged: () => { if (window && !window.isDestroyed()) window.webContents.send(ENVIRONMENT_CHECK_CHANGED_CHANNEL); },
     mcpLocalClientAppPath: app.getAppPath(), mcpLocalClientPackaged: app.isPackaged, lineWorkerEntry: workerEntry,
     // The same protected folder list as the AGY file tools: user data, the data root of the bootstrap, the install and resource folders.
     officialLineProtectedRoots: [...agyProtectedDirectories,
@@ -677,6 +683,16 @@ async function createWindow(setupOnly = false) {
       return { status: 'missing', version: found.kind === 'wrong-version' ? found.detected[0]?.extensionVersion ?? null : null };
     },
     lineDesktop: () => probeDesktopLine(),
+    // The same device list as the voice settings output device list: the media program `devices` command (playback devices).
+    playbackDeviceNames: async () => {
+      const devices = await createMediaClient({ resourceRoot: resolveOfficialLineMediaResourceRoot(app.getAppPath(), app.isPackaged) }).listDevices();
+      return devices === null ? null : devices.map((device) => device.name);
+    },
+    voiceRoute: async () => {
+      // No call settings (setup only mode): the voice service is off.
+      if (!environmentCallSettings) return 'off';
+      return (await environmentCallSettings.getVoiceSettings()).route;
+    },
     providerStatus: async (provider) => {
       if (!environmentBridge) throw new Error('Agent bridge is not ready');
       return environmentBridge.getAuthStatus(provider);

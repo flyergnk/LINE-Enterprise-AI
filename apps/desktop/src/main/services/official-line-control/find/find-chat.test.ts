@@ -32,7 +32,7 @@ function fakeDeps(finderResult: Awaited<ReturnType<ChatWindowFinder['find']>> = 
   const find = vi.fn<ChatWindowFinder['find']>(async () => finderResult);
   const deps: FindChatDeps = {
     store: fakeStore(), isAccountVerified: async () => true, rateLimiter: { tryAcquire: () => true }, lock: createUiaLock(),
-    environment: { check: async () => ({ ok: true as const, version: '9.9.9', supported: true as const, checkpoints: [] }) },
+    environment: { check: async () => ({ ok: true as const, version: '9.9.9', profileVersion: '9.9.9', measured: true, checkpoints: [] }) },
     finder: { find }, config: { expectation: EXPECT_CONFIG, permission: {} },
   };
   return { deps, find };

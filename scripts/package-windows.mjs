@@ -56,6 +56,8 @@ export async function verifyReleaseFiles(root, version) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
+  // app-builder-lib uses 7z -mx=9 for the NSIS archive unless this variable is set; a caller can still override it.
+  process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL ??= '5';
   const artifacts = await build(packageOptions(args));
   await verifyPackagedUpdater('release/win-unpacked/resources');
   if (args[0] === 'release') {

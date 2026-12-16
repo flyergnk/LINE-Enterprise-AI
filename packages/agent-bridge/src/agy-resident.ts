@@ -213,8 +213,15 @@ export class AgyResidents {
           await client.start({command:input.executable.file,args:[...input.executable.prefixArgs,...agyArguments(input.geminiDir)],cwd,
             ...(input.parentEnv?{parentEnv:input.parentEnv}:{}),onExit:()=>resident.markExited()});
           await client.initialize();
-          return client.openSession({cwd,mcpServers,meta:agySessionMeta(agySystemPrompt(input.systemPrompt,workspace)),
+          const session=await client.openSession({cwd,mcpServers,meta:agySessionMeta(agySystemPrompt(input.systemPrompt,workspace)),
             ...(request.resumeSessionId?{resumeSessionId:request.resumeSessionId}:{})});
+          // The model is part of the process identity (argsHash), so a new model starts a new process and sets the model here.
+          // A rejection by AGY ends the turn with the real ACP error.
+          if(request.model!==undefined) {
+            if(client.setModel===undefined) throw new AcpError('ACP_PROTOCOL_ERROR','The ACP client cannot set a model');
+            await client.setModel(request.model);
+          }
+          return session;
         })(),input.startTimeoutMs ?? AGY_START_TIMEOUT_MS);
         if(input.cancelled()) {host.reset(key);terminal={type:'cancelled'};break run;}
         if(request.resumeSessionId!==undefined&&!opened.loaded) {

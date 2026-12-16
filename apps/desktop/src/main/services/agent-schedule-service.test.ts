@@ -5,7 +5,7 @@ import { AgentScheduleService, scheduleRequestId, type AgentScheduleStore } from
 
 const SCHEDULE_ID = '11111111-1111-4111-8111-111111111111';
 const claim = (overrides: Partial<AgentScheduleClaim> = {}): AgentScheduleClaim => ({
-  runId: 'run-1', scheduleId: SCHEDULE_ID, scheduledFor: new Date('2026-10-01T01:00:00.000Z'), title: '早報', prompt: '整理昨天的訊息並傳給我', provider: 'claude',
+  runId: 'run-1', scheduleId: SCHEDULE_ID, scheduledFor: new Date('2026-10-01T01:00:00.000Z'), title: '早報', prompt: '整理昨天的訊息並傳給我', provider: 'claude', model: null,
   recurrence: { kind: 'daily', time: '09:00' }, timezone: 'Asia/Taipei', targets: [], task: { type: 'custom' }, window: { mode: 'since_last_run' },
   delivery: { mode: 'record_only' }, externalAccountScope: null, previousSubmittedFor: null, ...overrides,
 });

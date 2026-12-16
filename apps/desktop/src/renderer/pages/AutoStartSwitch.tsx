@@ -20,8 +20,8 @@ export function AutoStartSwitch({ api }: { api: DesktopApi }) {
     catch { /* The old value stays. */ }
     finally { setBusy(false); }
   }
-  return <div className="system-location-row"><span id="auto-start-label">{desktopText('settingsAutoStart')}</span><div className="system-location-field">
-    <input type="checkbox" role="switch" aria-labelledby="auto-start-label" aria-describedby="auto-start-help" checked={value} disabled={busy} onChange={(event) => void change(event.target.checked)} />
+  return <div className="system-location-row system-check-row">
+    <label className="system-check-label"><input type="checkbox" role="switch" aria-describedby="auto-start-help" checked={value} disabled={busy} onChange={(event) => void change(event.target.checked)} /><span id="auto-start-label">{desktopText('settingsAutoStart')}</span></label>
     <span id="auto-start-help" className="muted">{desktopText('settingsAutoStartHelp')}</span>
-  </div></div>;
+  </div>;
 }

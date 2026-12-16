@@ -86,10 +86,13 @@ export interface OfficialLineCallWiring {
   verifyVoiceModel(): void;
   /** Read-only: true while the feature runs and a call is not `none` (a call of a hidden chat counts too). It writes no call log and no audit. */
   callActive(): boolean;
+  /** Runs the voice precondition check now. null: the check passes, the route is off, the check failed, or the call service does not run. */
+  checkVoiceReady(): Promise<string | null>;
 }
 
 interface Running {
   callActive(): boolean;
+  checkVoiceReady(): Promise<string | null>;
   tools: OfficialLineCallTools;
   verifyVoiceModel(): void;
   stop(): Promise<void>;
@@ -280,6 +283,7 @@ export function createOfficialLineCallWiring(deps: OfficialLineCallWiringDeps): 
       tools,
       verifyVoiceModel: () => { voice?.verifyLocalModel(); },
       callActive: () => watcher.current.phase !== 'none',
+      checkVoiceReady: () => voice?.checkReady() ?? Promise.resolve(null),
       stop: async () => {
         // The voice service stops first and its sessions end before the stream server and the capture stop.
         const stoppingVoice = voice;
@@ -326,5 +330,6 @@ export function createOfficialLineCallWiring(deps: OfficialLineCallWiringDeps): 
     shutdown: () => { closed = true; return run(async () => false); },
     verifyVoiceModel: () => { running?.verifyVoiceModel(); },
     callActive: () => running?.callActive() ?? false,
+    checkVoiceReady: () => running?.checkVoiceReady() ?? Promise.resolve(null),
   };
 }

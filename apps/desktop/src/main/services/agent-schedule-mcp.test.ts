@@ -20,7 +20,7 @@ const DISABLED_ID = '33333333-3333-4333-8333-333333333333';
 const recurrence = { kind: 'daily', time: '09:00' } as const;
 
 function fakeHandler() {
-  const schedule = { scheduleId: SCHEDULE_ID, title: 't', prompt: 'p', provider: 'codex' as const, recurrence, timezone: 'Asia/Taipei', targets: [], task: { type: 'custom' as const }, window: { mode: 'since_last_run' as const },
+  const schedule = { scheduleId: SCHEDULE_ID, title: 't', prompt: 'p', provider: 'codex' as const, model: null as string | null, recurrence, timezone: 'Asia/Taipei', targets: [], task: { type: 'custom' as const }, window: { mode: 'since_last_run' as const },
     delivery: { mode: 'primary_admin' as const } as { mode: 'primary_admin' } | { mode: 'record_only' } | { mode: 'line_target'; target: { accountId: string; chatType: 'direct' | 'group' | 'room'; chatId: string; title: string } }, enabled: true,
     jitterMinutes: 0, resident: false, residentRestartHours: null as number | null, execution: 'agent' as 'agent' | 'program', mayUseLlm: true, nextFireAt: '2026-10-02T01:00:00.000Z', lastFireAt: null, lastOutcome: null, createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z' };
   return {

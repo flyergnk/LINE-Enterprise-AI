@@ -2,11 +2,11 @@ import {createHash,randomUUID} from 'node:crypto';
 import {statSync} from 'node:fs';
 import {readFile,realpath, stat} from 'node:fs/promises';
 import {basename,join} from 'node:path';
-import {AgentRunRequestSchema, toolApprovalMode, type AgentEvent,type AgentProvider,type AgentRunRequest,type ResumeSessionValidationResult} from '@line-agent/contracts';
+import {AgentRunRequestSchema, isClaudeModelAlias, isValidProviderModelId, toolApprovalMode, type AgentEvent,type AgentProvider,type AgentRunRequest,type ResumeSessionValidationResult} from '@line-agent/contracts';
 import {AuthController,type AuthStatus} from './auth.js';
 import {accountCredentialFile} from './account-directory.js';
 import {accountEnvironment,buildChildEnvironment,CLAUDE_BASH_FOREGROUND_MAX_MS,CLAUDE_GIT_BASH_PATH_ENV,gitBashPath,type AccountEnv,type AccountRef} from './child-environment.js';
-import {claudeArguments,ClaudeEvents,claudeResidentArguments,claudeResumeNotFound,type ClaudeToolHook} from './claude.js';
+import {claudeArguments,ClaudeEvents,claudeResidentArguments,claudeResumeNotFound,ClaudeToolTracker,type ClaudeToolHook,type ClaudeToolResult} from './claude.js';
 import {codexArguments,codexResumeNotFound,CodexEvents,ELECTRON_RUN_AS_NODE_ENV,isValidCodexModel,type CodexPermissionHook} from './codex.js';
 import {extensionEnvironment} from './extensions.js';
 import {projectInstructionDigest} from './project-instructions.js';
@@ -18,14 +18,14 @@ export {isValidCodexModel} from './codex.js';
 export {effectiveRunAccess} from './run-access.js';
 export type {RunAccess} from './run-access.js';
 export type {CodexPermissionHook} from './codex.js';
-export type {ClaudeToolHook} from './claude.js';
+export type {ClaudeToolHook,ClaudeToolResult} from './claude.js';
 import {isWithin,WindowsExecutableResolver,type ExecutableResolver,type ResolvedExecutable} from './executable-resolver.js';
 import {parseJsonl} from './jsonl.js';
 import {NodeProcessRunner,type ProcessRunner,type RunningProcess} from './process-runner.js';
 import {ResidentHost,type ResidentAutonomousReply,type ResidentCapacityExceeded,type ResidentCloseReason,type ResidentInfo,type ResidentReaped,type ResidentSteerResult,type ResidentSubagentEvent,type ResidentTurnEvent} from './resident.js';
 import {redactSensitive} from './redact.js';
 import {spillClaudeArguments} from './spill.js';
-import {AgyRun,writeAgySettings,parseAgyUsageOutput,AGY_USAGE_ARGUMENTS,AGY_USAGE_TIMEOUT_MS,AGY_USAGE_MAX_BYTES,agyArguments,agyMcpServerName,type AgyAcpClient} from './agy.js';
+import {AgyRun,writeAgySettings,parseAgyUsageOutput,AGY_MODELS_ARGUMENTS,AGY_MODELS_MAX_BYTES,AGY_MODELS_TIMEOUT_MS,parseAgyModelsOutput,AGY_USAGE_ARGUMENTS,AGY_USAGE_TIMEOUT_MS,AGY_USAGE_MAX_BYTES,agyArguments,agyMcpServerName,type AgyAcpClient} from './agy.js';
 import {AgyResidents} from './agy-resident.js';
 import {LINEJS_MCP_TOOLS} from './mcp.js';
 import {NO_LOCAL_FILE_MEMORY_RULE} from './project-instructions.js';
@@ -96,6 +96,12 @@ export interface ResidentTurnOptions {
   pinned?:boolean;
   /** False: the CLI saves no session transcript (`--no-session-persistence`). The flag is in the arguments, so it is in the arguments hash. */
   persist?:boolean;
+  /** True: the CLI loads every tool at start (`ENABLE_TOOL_SEARCH=false`: no deferred tools, no ToolSearch round trip). The variable is in the arguments hash. */
+  loadAllTools?:boolean;
+  /** True: a failed CLI result carries `detail` (the API error kind or the result subtype, as an identifier). */
+  failureDetail?:boolean;
+  /** Called for each finished tool call of the main Agent in this turn (tool name, ok, real error code). It gets no input and no output. A throw is ignored. */
+  onToolResult?:(result:ClaudeToolResult)=>void;
 }
 interface JobSlot {job?:Job;jobId?:string}
 type Prepared=
@@ -241,6 +247,40 @@ export class AgentCliBridge {
       if(timedOut) throw new Error('AGY usage query timed out');
       if(error instanceof Error && /^AGY usage /.test(error.message)) throw error;
       throw new Error('AGY usage query failed');
+    } finally {clearTimeout(timer);await child.cancel().catch(()=>undefined);}
+  }
+  /**
+   * Runs `agy models` (30 s limit) through the same resolver and child environment as the AGY runs and returns its models.
+   * The failure has a fixed code: `model_list_unavailable` (no AGY CLI, no start, a non-zero exit), `model_list_timeout`, `model_list_bad_output`.
+   * `cause` is a short text without secrets. The output is never logged.
+   */
+  async listAgyModels():Promise<{ok:true;models:Array<{id:string;name:string}>}|{ok:false;code:'model_list_unavailable'|'model_list_timeout'|'model_list_bad_output';cause:string}> {
+    const executable=await this.resolver.resolve('agy').catch(()=>null);
+    if(!executable) return {ok:false,code:'model_list_unavailable',cause:'AGY CLI is not installed'};
+    const {env}=buildChildEnvironment(this.options.environment ?? process.env);
+    let child:RunningProcess;
+    try {child=this.runner.start({file:executable.file,args:[...executable.prefixArgs,...AGY_MODELS_ARGUMENTS],env});}
+    catch {return {ok:false,code:'model_list_unavailable',cause:'AGY CLI could not start'};}
+    let timedOut=false;
+    const timer=setTimeout(()=>{timedOut=true;void child.cancel().catch(()=>undefined);},AGY_MODELS_TIMEOUT_MS);
+    const drain=(async()=>{for await(const _chunk of child.stderr) {/* Discard. */}})().catch(()=>undefined);
+    try {
+      let output='';
+      let bytes=0;
+      for await(const chunk of child.stdout) {
+        const text=Buffer.from(chunk).toString('utf8');
+        bytes+=Buffer.byteLength(text,'utf8');
+        if(bytes>AGY_MODELS_MAX_BYTES) return {ok:false,code:'model_list_bad_output',cause:'AGY models output exceeded the limit'};
+        output+=text;
+      }
+      const exit=await child.exited;
+      await drain;
+      if(timedOut) return {ok:false,code:'model_list_timeout',cause:'agy models did not finish in 30 seconds'};
+      if(exit.code!==0) return {ok:false,code:'model_list_unavailable',cause:`agy models exited with code ${String(exit.code)}`};
+      const models=parseAgyModelsOutput(output);
+      return models?{ok:true,models}:{ok:false,code:'model_list_bad_output',cause:'agy models output has no model line'};
+    } catch {
+      return timedOut?{ok:false,code:'model_list_timeout',cause:'agy models did not finish in 30 seconds'}:{ok:false,code:'model_list_unavailable',cause:'agy models failed'};
     } finally {clearTimeout(timer);await child.cancel().catch(()=>undefined);}
   }
   /** Read quota through the same executable resolver and isolated identity used by Agent runs. */
@@ -550,8 +590,10 @@ export class AgentCliBridge {
     const request=parsed.data;
     if(onlyProvider!==undefined && request.provider!==onlyProvider) return {ok:false,event:failed('INVALID_REQUEST','Invalid agent request.')};
     // A Codex job without the local tools permission runs chat-only: codexArguments turns off every local-execution feature and uses the read-only sandbox.
-    // Same rule as CliTalkAgent: a Codex model ID that is not valid does not start a run. A Claude one-shot run ignores `model`.
+    // Same rule as CliTalkAgent: a Codex model ID that is not valid does not start a run. A Claude model is an alias; an AGY model is a model ID.
     if(request.provider==='codex' && request.model!==undefined && !isValidCodexModel(request.model)) return {ok:false,event:{type:'failed',code:'INVALID_MODEL',message:'The Codex model ID is not valid.',retryable:false}};
+    if(request.provider==='agy' && request.model!==undefined && !isValidProviderModelId(request.model)) return {ok:false,event:{type:'failed',code:'INVALID_MODEL',message:'The AGY model ID is not valid.',retryable:false}};
+    if(request.provider==='claude' && request.model!==undefined && !isClaudeModelAlias(request.model)) return {ok:false,event:{type:'failed',code:'INVALID_MODEL',message:'The Claude model must be fable, opus, sonnet or haiku.',retryable:false}};
     // AGY has one Windows Google login and no account sources. A managed source is refused, never mapped to another provider.
     if(request.provider==='agy' && request.account?.kind==='managed') return {ok:false,event:failed('AGY_ACCOUNT_UNSUPPORTED','AGY has no account sources.')};
     if(this.jobs.has(request.jobId)) return {ok:false,event:failed('DUPLICATE_JOB','This job is already active.')};
@@ -777,7 +819,7 @@ export class AgentCliBridge {
       const parentEnv=this.options.environment ?? process.env;
       // Fixed for the life of the process: the arguments, the gemini folder, the workspace, the system prompt and the MCP presence.
       const argsHash=createHash('sha256').update(JSON.stringify([executable.file,executable.prefixArgs,agyArguments(home),workspace,systemPrompt,
-        turn.mcpEndpoint!==null,agyMcpServerName(LINEJS_MCP_TOOLS),this.options.agyProtectedDirectories ?? []])).digest('hex');
+        turn.mcpEndpoint!==null,agyMcpServerName(LINEJS_MCP_TOOLS),this.options.agyProtectedDirectories ?? [],executionRequest.model ?? ''])).digest('hex');
       release=await this.host.lockKey(turn.key);
       if(job.cancelled || this.closing) {yield {type:'cancelled'};return;}
       owns=true;job.residentKey=turn.key;
@@ -844,7 +886,8 @@ export class AgentCliBridge {
       if(!prepared.ok) {yield prepared.event;return;}
       const {job,request,workspace,executionRequest,executable,accountEnv}=prepared;
       const args=[...executable.prefixArgs,...this.spillClaude(claudeResidentArguments(executionRequest,{systemPrompt:turn.systemPrompt,model:turn.model,mcpEndpoint:turn.mcpEndpoint ?? undefined,toolHook:this.claudeToolHook(),...(turn.pinned===true?{checkpoint:false}:{}),...(turn.persist===false?{persist:false}:{})}))];
-      const extensionEnv=executionRequest.extensions?extensionEnvironment(executionRequest):{};
+      // loadAllTools: the Claude CLI 2.1.295 reads ENABLE_TOOL_SEARCH from its environment; a false value selects the `standard` mode (all tools in the first request).
+      const extensionEnv={...(executionRequest.extensions?extensionEnvironment(executionRequest):{}),...(turn.loadAllTools===true?{ENABLE_TOOL_SEARCH:'false'}:{})};
       const gitBashEnv=this.claudeChildExtraEnvironment();
       const argsHash=residentArgsHash(args,executionRequest.resumeSessionId,workspace,gitBashEnv[CLAUDE_GIT_BASH_PATH_ENV] ?? '',extensionEnv,accountEnv);
       release=await this.host.lockKey(turn.key);
@@ -872,7 +915,9 @@ export class AgentCliBridge {
       if(residentChild) job.child=residentChild;
       job.finishLaunch();
       // One parser for each CLI turn of this job: a `segment_result` ends the first CLI turn and the steered text starts a second one.
-      let parser=new ClaudeEvents();
+      const newParser=()=>new ClaudeEvents(turn.failureDetail===true?{failureDetail:true}:{});
+      let parser=newParser();
+      const toolTracker=new ClaudeToolTracker();
       let startedSeen=false;
       let terminal:AgentEvent|undefined;
       let end:Extract<ResidentTurnEvent,{type:'end'}>|undefined;
@@ -890,8 +935,11 @@ export class AgentCliBridge {
           }
           earlierTool||=parser.hadToolActivity;
           earlierOutput||=parser.hadEffectiveOutput;
-          parser=new ClaudeEvents();
+          parser=newParser();
           continue;
+        }
+        if(turn.onToolResult) {
+          try {for(const result of toolTracker.accept(item.value)) turn.onToolResult(result);} catch {/* The observer never stops the turn. */}
         }
         for(const event of parser.accept(item.value)) {
           if(event.type==='completed' || event.type==='failed') terminal??=event;

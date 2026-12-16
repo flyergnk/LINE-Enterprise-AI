@@ -250,7 +250,7 @@ internal static partial class LineUia {
 
   // ---------------- call_action ----------------
   // 前景：LINE 自己把通知與通話視窗拉到前景，LineBridge 不還原（還原後 LINE 會再搶回，只多一次閃爍）。
-  static Dictionary<string, object> CallAction(Profile profile, LineProcess line, string action) {
+  static Dictionary<string, object> CallAction(Profile profile, LineProcess line, string action, bool measured) {
     CallSpec spec = RequireCallSpec(profile);
     List<CallWindow> windows = CallWindows(spec, line);
     CallWindow active = FirstOf(windows, spec.VoiceClass) ?? FirstOf(windows, spec.GroupClass) ?? FirstOf(windows, spec.VideoClass);
@@ -266,6 +266,13 @@ internal static partial class LineUia {
     }
     if (active != null) throw new UiaFailure("uia_call_not_ringing");
     if (toast != null) {
+      // 未量測的版本：通知的邏輯寬度（實際寬度 × 96 ÷ 視窗 DPI）要等於白名單的 toastWidth（差 2 以內），否則不點擊。
+      if (!measured) {
+        uint dpi = GetDpiForWindow(toast.Hwnd);
+        if (dpi == 0) throw new UiaFailure("uia_call_unsupported");
+        double logicalWidth = (double)(toast.Rect.Right - toast.Rect.Left) * 96.0 / dpi;
+        if (Math.Abs(logicalWidth - spec.ToastWidth) > 2.0) throw new UiaFailure("uia_call_unsupported");
+      }
       bool video = toast.Rect.Bottom - toast.Rect.Top >= Scaled(spec, toast, spec.VideoToastMinHeight);
       int[] point = action == "answer" ? (video ? spec.AnswerVideoPoint : spec.AnswerPoint) : spec.DeclinePoint;
       if (!PostClientClick(toast.Hwnd, Scaled(spec, toast, point[0]), Scaled(spec, toast, point[1]))) throw new UiaFailure("uia_call_click_failed");

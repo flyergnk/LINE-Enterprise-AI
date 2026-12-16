@@ -5,7 +5,7 @@ export const ENVIRONMENT_CHECK_CHANNEL = 'line-agent:environment-check';
 /** Main sends this event (no payload) when a visible install window closes. The page then runs the check again. */
 export const ENVIRONMENT_CHECK_CHANGED_CHANNEL = 'line-agent:environment-check-changed';
 
-export const ENVIRONMENT_ITEM_IDS = ['chrome', 'lineExtension', 'lineDesktop', 'nodejs', 'git', 'claude', 'codex', 'agy'] as const;
+export const ENVIRONMENT_ITEM_IDS = ['chrome', 'lineExtension', 'lineDesktop', 'nodejs', 'git', 'claude', 'virtualCable', 'codex', 'agy'] as const;
 export const EnvironmentItemIdSchema = z.enum(ENVIRONMENT_ITEM_IDS);
 export type EnvironmentItemId = z.infer<typeof EnvironmentItemIdSchema>;
 
@@ -19,6 +19,8 @@ export const EnvironmentCheckResultSchema = z.strictObject({
     /** Short version text when it is known. */
     version: z.string().max(64).nullable(),
   })).max(ENVIRONMENT_ITEM_IDS.length),
+  /** Ids of items that the app does not need now. A missing item in this list does not set the "needs attention" mark. */
+  inactiveItems: z.array(EnvironmentItemIdSchema).max(ENVIRONMENT_ITEM_IDS.length).optional(),
 });
 export type EnvironmentCheckResult = z.infer<typeof EnvironmentCheckResultSchema>;
 

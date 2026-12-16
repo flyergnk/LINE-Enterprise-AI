@@ -125,6 +125,8 @@ export function composeScheduledPrompt(input: ScheduledPromptInput): string {
 }
 
 const PAGING_RULE = '分頁規則：訊息查詢工具每頁最多 200 則，結果含 hasMore 與 nextCursor；hasMore 為 true 時，用相同條件加上 cursor=nextCursor 再查下一頁，直到 hasMore 為 false，逐頁整理後再合併。不要自行指定超過 200 的 limit，也不要因為單頁筆數上限而放棄或重試；只有最後一頁（hasMore=false）仍無訊息，才能寫該時段無訊息。';
+/** Only the new_messages prompt: a message that the official LINE path sent is not a new message. Other prompts read every row. */
+const OFFICIAL_SENT_RULE = '代送規則：訊息有 officialLineSent 欄位時，是官方 LINE 代送的訊息，不是新訊息，整理時略過。';
 const NAME_RULE = '人名規則：結果中每個人的顯示名稱一律寫成 [名稱]（半形方括號），例如「• 01:31 [小藍點] 分享因搬出國與規則限制而停卡」；不明發言者寫 [未知]；非人名的詞不加括號；聊天室標題維持【】，人名不用【】。';
 /** The summary line of a run: the linejs-summary text (global rules and chat rules) or, when it is unavailable, one line that names the tool. */
 const summaryTaskLine = (input: Pick<ScheduledPromptInput, 'summaryGuide'>): string =>
@@ -138,6 +140,7 @@ export function composeScheduleRunContext(input: ScheduledPromptInput): string {
   if (newMessages) {
 lines.push(`時間：${formatTaipeiRange(input.window)}（台灣時間）；查詢用 UTC from=${input.window.from.toISOString()} to=${input.window.to.toISOString()}`);
 lines.push(PAGING_RULE);
+lines.push(OFFICIAL_SENT_RULE);
 const chats = input.llmChats ?? [];
 lines.push(chats.length > 0
   ? '來源（只處理下列聊天室；其他聊天室已由系統依規則列出，不要重複。每個聊天室用 query_target_messages_by_time 帶 accountId、chatType、chatId，查到 hasMore=false 為止，只查上述時間）：'

@@ -148,8 +148,8 @@ export function OfficialLineControlSettings({ api }: { api: DesktopApi }) {
     try {
       const result = expectType(await api.officialLineControlCheckEnvironment(), 'officialLineControlCheckEnvironment');
       if (!mounted.current) return;
-      setEnvironment(result.ok ? result.value : { supported: false, version: null, code: result.code, cause: null });
-    } catch { if (mounted.current) setEnvironment({ supported: false, version: null, code: 'environment_check_failed', cause: null }); }
+      setEnvironment(result.ok ? result.value : { supported: false, version: null, profileVersion: null, measured: null, code: result.code, cause: null });
+    } catch { if (mounted.current) setEnvironment({ supported: false, version: null, profileVersion: null, measured: null, code: 'environment_check_failed', cause: null }); }
     if (mounted.current) setChecking(false);
   }, [api]);
 
@@ -293,9 +293,11 @@ export function OfficialLineControlSettings({ api }: { api: DesktopApi }) {
       <div className="olc-status-row">
         <span className="olc-env"><strong>{text('envLabel')}</strong>{' '}
           <span role="status">{checking ? text('envChecking') : environment === null ? text('envUnchecked')
-            : environment.supported ? text('envSupported', { arg0: environment.version ?? '' })
-              : environment.version ? text('envUnsupportedVersion', { arg0: environment.version, arg1: environment.cause ? `${environment.code}:${environment.cause}` : environment.code ?? '' })
-                : text('envUnsupported', { arg0: environment.cause ? `${environment.code}:${environment.cause}` : environment.code ?? '' })}</span>
+            : environment.supported
+              ? (environment.measured === false
+                ? text('envUnmeasured', { arg0: environment.version ?? '', arg1: environment.profileVersion ?? '' })
+                : text('envMeasured', { arg0: environment.version ?? '' }))
+              : text('envUnsupported', { arg0: environment.cause ? `${environment.code}:${environment.cause}` : environment.code ?? '' })}</span>
         </span>
         <button type="button" disabled={checking} onClick={() => { void checkEnvironment(); }}>{text('envRecheck')}</button>
         {state !== null && <small className="olc-account" role="status">{text(!state.hasPrimaryAdmin ? 'accountNone' : state.accountVerified ? 'accountVerified' : 'accountUnverified')}</small>}

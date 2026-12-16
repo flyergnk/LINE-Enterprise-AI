@@ -9,6 +9,7 @@ import { extensionTicketClaimed, type ExtensionCommand, type ExtensionCommandSer
 import { TODO_COMMAND_FAILED, type TodoCommand } from './todo-command.js';
 import { MEMORY_COMMAND_FAILED, type MemoryCommand } from './memory-command.js';
 import { executePersonaCommand } from './agent-persona.js';
+import type { ClaudeModelAlias } from '@line-agent/contracts';
 import { modelReply, normalizeModelForProvider, type ModelCommand } from './model-command.js';
 import { classifyRoomControl, ownMentionBody, sanitizeRoomControlEnvelope } from './room-control.js';
 import { sanitizeInbound } from './sensitive-message-sanitizer.js';
@@ -657,7 +658,7 @@ export class LineService {
       }
       const read = () => provider === 'codex' ? this.settings.getConversationCodexModel(key) : this.settings.getConversationClaudeModel(key);
       const write = (model: string | null) => provider === 'codex' ? this.settings.setConversationCodexModel(key, model)
-        : this.settings.setConversationClaudeModel(key, model as 'haiku' | 'sonnet' | 'opus' | null);
+        : this.settings.setConversationClaudeModel(key, model as ClaudeModelAlias | null);
       const current = command.action === 'show' ? await read() : null;
       let result: ReturnType<typeof normalizeModelForProvider> | undefined;
       if (command.action === 'argument') {

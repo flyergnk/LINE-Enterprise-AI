@@ -342,8 +342,8 @@ describe('/model command', () => {
     expect(normalizeModelArgument('gpt-5.2-codex')).toEqual({ action: 'argument', value: 'gpt-5.2-codex' });
   });
   it('validates the argument per provider', () => {
-    for (const model of ['haiku', 'sonnet', 'opus']) expect(normalizeModelForProvider('claude', model.toUpperCase())).toEqual({ ok: true, model });
-    expect(normalizeModelForProvider('claude', 'gpt-5')).toEqual({ ok: false, error: 'unknown Claude model (use haiku / sonnet / opus / default)' });
+    for (const model of ['fable', 'opus', 'sonnet', 'haiku']) expect(normalizeModelForProvider('claude', model.toUpperCase())).toEqual({ ok: true, model });
+    expect(normalizeModelForProvider('claude', 'gpt-5')).toEqual({ ok: false, error: 'unknown Claude model (use fable / opus / sonnet / haiku / default)' });
     expect(normalizeModelForProvider('codex', ' gpt-5.2-codex ')).toEqual({ ok: true, model: 'gpt-5.2-codex' });
     for (const bad of ['opus', 'Sonnet', 'a b', 'x'.repeat(129)]) expect(normalizeModelForProvider('codex', bad)).toEqual({ ok: false, error: 'invalid Codex model ID (use letters, numbers, . _ : / -; max 128 characters)' });
   });
@@ -354,12 +354,12 @@ describe('/model command', () => {
     expect(parseModelCommand('please /model')).toBeNull();
   });
   it('replies with the fixed texts', () => {
-    expect(modelReply('claude', { action: 'show' }, null)).toBe('🧠 你目前的 Claude 模型：預設\n切換：/model <haiku / sonnet / opus>；回預設：/model default');
+    expect(modelReply('claude', { action: 'show' }, null)).toBe('🧠 你目前的 Claude 模型：預設\n切換：/model <fable / opus / sonnet / haiku>；回預設：/model default');
     expect(modelReply('codex', { action: 'show' }, 'gpt-5')).toBe('🧠 你目前的 Codex 模型：gpt-5\n切換：/model <Codex model ID（例如 gpt-5.2-codex）>；回預設：/model default');
     expect(modelReply('claude', { action: 'clear' }, 'opus')).toBe('🧠 已回到 Claude 預設模型。下一則訊息起生效。');
     expect(modelReply('codex', { action: 'argument', value: 'gpt-5' }, null)).toBe('🧠 已切換到 gpt-5。下一則訊息起生效。');
     expect(modelReply('claude', { action: 'argument', value: 'HAIKU' }, null)).toBe('🧠 已切換到 haiku。下一則訊息起生效。');
-    expect(modelReply('claude', { action: 'argument', value: 'x' }, null)).toBe('⚠️ Claude 模型無效：unknown Claude model (use haiku / sonnet / opus / default)');
+    expect(modelReply('claude', { action: 'argument', value: 'x' }, null)).toBe('⚠️ Claude 模型無效：unknown Claude model (use fable / opus / sonnet / haiku / default)');
   });
   it('routes the Primary Administrator to agent_model in a group and a direct chat, with no Agent job', () => {
     expect(routeTrigger(envelope({ text: '@Agent /model', ...mention }), admin)).toEqual({ type: 'agent_model', command: { action: 'show' } });

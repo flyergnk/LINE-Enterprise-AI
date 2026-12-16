@@ -31,6 +31,7 @@ export function mapDispatchError(error: unknown, context: DispatchErrorContext):
   if (error instanceof AgentScheduleError) {
     return failure(requestId, error.code, error.code === 'SCHEDULE_NOT_FOUND' ? '找不到這個排程。'
       : error.code === 'SCHEDULE_RUN_ACTIVE' ? '這個排程正在執行中。'
+      : error.code === 'SCHEDULE_ORDER_STALE' ? '排程清單已變更，請重新讀取後再調整順序。'
       : error.code === 'SCHEDULE_AGENT_NOT_LOGGED_IN' ? 'Agent 帳號尚未登入，無法執行這個排程。'
       : error.code === 'SCHEDULE_LIMIT' ? '啟用中的排程最多 50 個。'
       : error.code === 'SCHEDULE_RESIDENT_LIMIT' ? '啟用中的常駐排程最多 5 個。'

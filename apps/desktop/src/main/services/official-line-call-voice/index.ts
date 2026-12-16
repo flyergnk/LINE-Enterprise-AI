@@ -7,4 +7,5 @@ export {
 export { VoiceDownloads, type VoiceItemState, type VoiceItemStatus } from './voice-downloads.js';
 export { detectNvidiaGpu, type GpuInfo } from './gpu-detect.js';
 export type { CallAgentDeps, CallJobPlan, CallJobProvider } from './call-agent.js';
+export { isCallResidentKey } from './call-agent.js';
 export type { VoiceRoute } from './voice-types.js';

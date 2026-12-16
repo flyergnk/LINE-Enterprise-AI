@@ -46,10 +46,12 @@ export interface SendLogInput {
   origin: OfficialLineOrigin;
   /** The id of the message that a delete removes (an id is not message content). Null for a send. */
   targetMessageId: string | null;
+  /** The send id that the send mark registered before the UIA action (the confirmation row carries it). A new id is made when it is absent. */
+  sendId?: string;
 }
 
 /** A row as the store writes it (the repository of the database package satisfies the store interface). */
-export interface SendLogRow extends Omit<SendLogInput, 'error'> {
+export interface SendLogRow extends Omit<SendLogInput, 'error' | 'sendId'> {
   sendId: string;
   errorCode: string | null;
 }
@@ -108,8 +110,8 @@ export function approvalLogState(outcome: 'approved' | 'rejected' | 'expired' | 
 export function createSendLogger(store: SendLogStore, newId: () => string = () => crypto.randomUUID()): SendLogger {
   return {
     async record(entry) {
-      const { error, ...rest } = entry;
-      const sendId = newId();
+      const { error, sendId: given, ...rest } = entry;
+      const sendId = given ?? newId();
       try {
         const written = await store.insertSend({ ...rest, sendId, errorCode: formatErrorCode(error) });
         if (!written) return { ok: false, code: 'official_line_send_log_write_failed', cause: 'official_line_send_log_duplicate_item' };

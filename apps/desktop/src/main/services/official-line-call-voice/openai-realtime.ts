@@ -3,6 +3,8 @@
 // It gets call audio through pushAudio() and gives audio out through an AudioSink.
 // Rules: no log of audio, no log of conversation text, no key in any message.
 import WebSocket from 'ws';
+import { withMcpSkill } from '../mcp-skill.js';
+import type { OpenAiToolkit, ToolsSnapshot } from './openai-tools.js';
 import type { AudioSink, VoiceInstructions, VoiceSessionEvents } from './voice-types.js';
 
 export type RealtimeModel = 'gpt-realtime-2.1-mini' | 'gpt-realtime-2.1';
@@ -38,6 +40,15 @@ export interface OpenAiRealtimeOptions {
   /** Default 55 minutes. The service limit is 60 minutes. */
   maxSessionMs?: number;
   timers?: SessionTimers;
+  /**
+   * The MCP tools of the call (a call that has a call job). The first `session.update` waits for it (at most `toolsWaitMs`).
+   * It never rejects. Absent: `hang_up` only, and the first `session.update` goes at once when the socket is open.
+   */
+  toolsReady?: Promise<ToolsSnapshot>;
+  /** The tools that are ready when the wait ends. A source that is not ready is dropped (`list_timeout`). Absent: `hang_up` only after the wait. */
+  toolsCollect?: () => ToolsSnapshot;
+  /** Default 5 s. */
+  toolsWaitMs?: number;
 }
 
 export const REALTIME_URL = 'wss://api.openai.com/v1/realtime';
@@ -54,6 +65,14 @@ const VAD_CONFIG = { type: 'semantic_vad', create_response: true, interrupt_resp
 /** Wait for the sink to be idle: the queued ms of the sink plus this margin. */
 const IDLE_WAIT_MARGIN_MS = 2000;
 const MAX_PERSONA_CHARS = 500;
+const DEFAULT_TOOLS_WAIT_MS = 5000;
+/** The output limit of one response, in tokens. */
+const MAX_OUTPUT_TOKENS = 1200;
+/**
+ * Drop the oldest messages down to 80 percent of the input limit when the conversation is too long.
+ * https://developers.openai.com/api/reference/resources/realtime/index.md (session.truncation, session.max_output_tokens)
+ */
+const TRUNCATION = { type: 'retention_ratio', retention_ratio: 0.8 } as const;
 
 /** Build the instruction text of a call. Pure function. */
 export function buildCallInstructions(input: VoiceInstructions): string {
@@ -76,6 +95,19 @@ export function buildCallInstructions(input: VoiceInstructions): string {
     persona,
     '[End of tone and style setting]',
   ].join('\n');
+}
+
+/** Build the instruction text of a call that has MCP tools: the MCP skill, the call rules, the identity block and the tool rules. Pure function. */
+export function buildToolCallInstructions(input: VoiceInstructions, toolkit: Pick<OpenAiToolkit, 'skill' | 'identityBlock'>): string {
+  const body = [
+    buildCallInstructions(input),
+    ...(toolkit.identityBlock ? ['', toolkit.identityBlock] : []),
+    '',
+    'Before you call a tool other than hang_up, tell the caller in one short sentence that you are checking.',
+    'Before a tool that sends, changes or deletes data, repeat the key details to the caller and get a clear spoken yes.',
+    'When a tool result has outcome unknown, do not call that tool again; tell the caller that the result is not known.',
+  ].join('\n');
+  return withMcpSkill(toolkit.skill, body);
 }
 
 /** Keep only characters that the audit slug style allows. */
@@ -116,7 +148,7 @@ type ServerEvent = {
   item_id?: string;
   content_index?: number;
   error?: { code?: string | null; type?: string };
-  response?: { output?: Array<{ type?: string; name?: string; call_id?: string }> };
+  response?: { output?: Array<{ type?: string; name?: string; call_id?: string; arguments?: string }> };
 };
 
 export class OpenAiRealtimeSession {
@@ -146,6 +178,16 @@ export class OpenAiRealtimeSession {
   private idleTimer: unknown = null;
   private limitPhase: 'none' | 'waiting' | 'goodbye' = 'none';
   private hangUpRequested = false;
+
+  /** The MCP tools. The first `session.update` goes when the socket is open and `toolsSettled` is true. */
+  private toolkit: OpenAiToolkit | null = null;
+  private toolsSettled = false;
+  private sessionSent = false;
+  private toolsWaitTimer: unknown = null;
+  /** A response that must follow the tool outputs waits for the end of the active response. */
+  private toolResponsePending = false;
+  /** The caller speaks now (between `speech_started` and `speech_stopped`). */
+  private callerSpeaking = false;
 
   constructor(options: OpenAiRealtimeOptions) {
     this.o = options;
@@ -193,7 +235,7 @@ export class OpenAiRealtimeSession {
     }
   }
 
-  private trace(code: string, info?: string, kind?: 'utterance' | 'reply' | 'tts' | 'error' | 'other'): void {
+  private trace(code: string, info?: string, kind?: 'utterance' | 'reply' | 'tts' | 'error' | 'tool' | 'other'): void {
     try { this.o.events.onTrace?.(code, info, kind); } catch { /* the record is an observer */ }
   }
 
@@ -212,6 +254,12 @@ export class OpenAiRealtimeSession {
       return;
     }
     this.socket = socket;
+    if (this.o.toolsReady) {
+      // The wait timer starts when the socket is open (see `handleOpen`). A late tool list after the timeout stays unused.
+      this.o.toolsReady.then((r) => this.settleTools(r), () => this.settleTools({ toolkit: null, unavailable: ['list_failed'] }));
+    } else {
+      this.toolsSettled = true;
+    }
     socket.onopen = () => this.handleOpen();
     socket.onmessage = (text) => this.handleMessage(text);
     socket.onclose = (code) => this.stop(`voice_openai_closed:${slugPart(code)}`);
@@ -225,7 +273,8 @@ export class OpenAiRealtimeSession {
 
   /** Push call audio: PCM16 mono, 24000 Hz. The class sends it in chunks of 100 ms. */
   pushAudio(pcm16At24k: Buffer): void {
-    if (this.ended || !this.opened) return;
+    // Audio goes only after the session settings: before that the server has default settings.
+    if (this.ended || !this.sessionSent) return;
     this.pending.push(pcm16At24k);
     this.pendingBytes += pcm16At24k.length;
     if (this.pendingBytes < SEND_CHUNK_BYTES) return;
@@ -243,10 +292,10 @@ export class OpenAiRealtimeSession {
   stop(code = 'voice_stopped'): void {
     if (this.ended) return;
     this.ended = true;
-    for (const h of [this.limitTimer, this.goodbyeTimer, this.idleTimer, this.greetingGuardTimer, this.greetingResumeTimer]) {
+    for (const h of [this.limitTimer, this.goodbyeTimer, this.idleTimer, this.greetingGuardTimer, this.greetingResumeTimer, this.toolsWaitTimer]) {
       if (h !== null) this.timers.clearTimeout(h);
     }
-    this.greetingGuardTimer = this.greetingResumeTimer = null;
+    this.greetingGuardTimer = this.greetingResumeTimer = this.toolsWaitTimer = null;
     this.limitTimer = this.goodbyeTimer = this.idleTimer = null;
     this.pending = [];
     this.pendingBytes = 0;
@@ -271,13 +320,38 @@ export class OpenAiRealtimeSession {
       this.greetingGuardTimer = this.timers.setTimeout(() => this.enableVad(), GREETING_GUARD_MS);
     }
     this.trace('voice_openai_open', `ms:${Date.now() - this.startedAt}`, 'other');
+    if (!this.toolsSettled) {
+      this.toolsWaitTimer = this.timers.setTimeout(() => this.settleTools(this.o.toolsCollect?.() ?? { toolkit: null, unavailable: ['list_timeout'] }), this.o.toolsWaitMs ?? DEFAULT_TOOLS_WAIT_MS);
+    }
+    this.sendSessionUpdate();
+    this.limitTimer = this.timers.setTimeout(() => this.onSessionLimit(), this.o.maxSessionMs ?? DEFAULT_MAX_SESSION_MS);
+  }
+
+  /** The tool list is ready, failed or timed out. `toolkit` null: `hang_up` only. */
+  private settleTools(result: ToolsSnapshot): void {
+    if (this.toolsSettled || this.ended) return;
+    this.toolsSettled = true;
+    if (this.toolsWaitTimer !== null) { this.timers.clearTimeout(this.toolsWaitTimer); this.toolsWaitTimer = null; }
+    this.toolkit = result.toolkit;
+    // One record for each source that is not available (a code, or `ext:<server>:<code>`). Codes only.
+    for (const info of result.unavailable) this.trace('voice_agent_tools_unavailable', info.replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 64), 'other');
+    this.sendSessionUpdate();
+  }
+
+  /** Sends the first `session.update` when the socket is open and the tool list is settled. One time. */
+  private sendSessionUpdate(): void {
+    if (!this.opened || !this.toolsSettled || this.sessionSent || this.ended) return;
+    this.sessionSent = true;
+    const toolkit = this.toolkit;
     // https://developers.openai.com/api/docs/guides/realtime-conversations.md (session.update, session.type)
     this.send({
       type: 'session.update',
       session: {
         type: 'realtime',
         output_modalities: ['audio'],
-        instructions: buildCallInstructions(this.o.instructions),
+        instructions: toolkit ? buildToolCallInstructions(this.o.instructions, toolkit) : buildCallInstructions(this.o.instructions),
+        max_output_tokens: MAX_OUTPUT_TOKENS,
+        truncation: TRUNCATION,
         audio: {
           input: {
             format: { type: 'audio/pcm', rate: SAMPLE_RATE },
@@ -296,11 +370,10 @@ export class OpenAiRealtimeSession {
           name: 'hang_up',
           description: 'End this call.',
           parameters: { type: 'object', properties: {}, required: [] },
-        }],
+        }, ...(toolkit?.tools ?? [])],
         tool_choice: 'auto',
       },
     });
-    this.limitTimer = this.timers.setTimeout(() => this.onSessionLimit(), this.o.maxSessionMs ?? DEFAULT_MAX_SESSION_MS);
   }
 
   private handleMessage(text: string): void {
@@ -317,11 +390,14 @@ export class OpenAiRealtimeSession {
       case 'response.created':
         this.responseActive = true;
         this.responseCreatedAt = Date.now();
+        // A new response after the tool outputs (the caller spoke, the server made a response) sees the outputs in the conversation: no extra response.create.
+        this.toolResponsePending = false;
         // The first response after the greeting request is the greeting. It is not counted as an Agent reply.
         if (this.greetingSent && !this.greetingFinished && !this.greetingResponseActive && this.greetingPending) this.greetingResponseActive = true;
         else this.responseCount += 1;
         break;
       case 'input_audio_buffer.speech_stopped':
+        this.callerSpeaking = false;
         this.utteranceCount += 1;
         this.speechStoppedAt = Date.now();
         this.trace('voice_utterance', `n:${this.utteranceCount}`, 'utterance');
@@ -384,6 +460,7 @@ export class OpenAiRealtimeSession {
   }
 
   private onSpeechStarted(): void {
+    this.callerSpeaking = true;
     const itemId = this.currentItemId;
     // Audio plays when the sink is busy, or when the response is still open (the sink can be idle in an underrun).
     if (!itemId || (this.sinkIdle && !this.responseActive)) return;
@@ -412,7 +489,9 @@ export class OpenAiRealtimeSession {
     }
     if (this.responseCreatedAt !== null) this.trace('voice_agent_reply', `n:${Math.max(1, this.responseCount)}:ms:${Date.now() - this.responseCreatedAt}`, 'reply');
     // https://developers.openai.com/api/docs/guides/realtime-conversations.md (function calls)
-    const calls = (ev.response?.output ?? []).filter((i) => i.type === 'function_call' && i.name === 'hang_up');
+    const functionCalls = (ev.response?.output ?? []).filter((i) => i.type === 'function_call');
+    const calls = functionCalls.filter((i) => i.name === 'hang_up');
+    const toolCalls = functionCalls.filter((i) => i.name !== 'hang_up' && !!i.call_id);
     for (const call of calls) {
       if (call.call_id) {
         this.send({
@@ -421,6 +500,9 @@ export class OpenAiRealtimeSession {
         });
       }
     }
+    // The tools run in order, in the background. A barge-in does not cancel them: their outputs still go to the model.
+    // A batch whose response had `hang_up` gets no `response.create` after its outputs.
+    if (toolCalls.length) void this.runToolCalls(toolCalls, calls.length > 0);
     if (this.limitPhase === 'goodbye') {
       this.finishSessionLimit();
       return;
@@ -430,6 +512,44 @@ export class OpenAiRealtimeSession {
       return;
     }
     if (calls.length) this.requestHangUpWhenIdle();
+    else this.flushToolResponse();
+  }
+
+  /** Runs the function calls of one response in order and sends each output. Then it asks for one response. It never throws. */
+  private async runToolCalls(calls: Array<{ name?: string; call_id?: string; arguments?: string }>, hadHangUp: boolean): Promise<void> {
+    for (const call of calls) {
+      const name = typeof call.name === 'string' ? call.name : '';
+      const toolkit = this.toolkit;
+      let output: string;
+      let info: string;
+      if (toolkit && toolkit.has(name)) {
+        const result = await toolkit.run(name, typeof call.arguments === 'string' ? call.arguments : '').catch(() => null);
+        output = result?.output ?? '{"error":"tool_error"}';
+        info = result?.info ?? `${slugPart(name)}:err:tool_error`;
+      } else {
+        output = '{"error":"unknown_tool"}';
+        info = `${slugPart(name)}:err:unknown_tool`;
+      }
+      if (this.ended) return;
+      // The record has the tool name and the result code only. Never the input, the output or the reply text.
+      this.trace('voice_agent_tool', info, 'tool');
+      this.send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: call.call_id, output } });
+    }
+    if (this.ended || hadHangUp) return;
+    this.toolResponsePending = true;
+    this.flushToolResponse();
+  }
+
+  /**
+   * One `response.create` after the tool outputs. It waits while a response is active or the caller speaks (it is tried again at the next
+   * `response.done`). A new response that the server creates (`response.created`) clears it: that response already sees the outputs.
+   * It is not sent when a hang-up is pending or the session ends.
+   */
+  private flushToolResponse(): void {
+    if (!this.toolResponsePending || this.ended || this.responseActive || this.callerSpeaking) return;
+    if (this.hangUpRequested || this.limitPhase !== 'none') { this.toolResponsePending = false; return; }
+    this.toolResponsePending = false;
+    this.send({ type: 'response.create' });
   }
 
   private onServerError(ev: ServerEvent): void {

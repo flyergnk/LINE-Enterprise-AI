@@ -2,7 +2,7 @@ import type { IpcRequest, IpcResult } from '@line-agent/contracts';
 import type { AgentScheduleService } from '../../services/agent-schedule-service.js';
 
 const SCHEDULE_REQUEST_TYPE_LIST = [
-  'listAgentSchedules', 'createAgentSchedule', 'updateAgentSchedule', 'deleteAgentSchedule', 'agentScheduleRunNow',
+  'listAgentSchedules', 'createAgentSchedule', 'updateAgentSchedule', 'deleteAgentSchedule', 'agentScheduleRunNow', 'agentScheduleReorder',
   'listAgentScheduleRuns', 'previewAgentScheduleNewMessages', 'listAgentScheduleTargets',
 ] as const;
 
@@ -17,7 +17,7 @@ export function isScheduleRequest(request: IpcRequest): request is ScheduleReque
 
 /** The values that the schedule handler reads. */
 export interface ScheduleDispatchDeps {
-  agentSchedules: Pick<AgentScheduleService, 'list' | 'create' | 'update' | 'delete' | 'runNow' | 'listRuns' | 'previewNewMessages' | 'listTargets'>;
+  agentSchedules: Pick<AgentScheduleService, 'list' | 'create' | 'update' | 'delete' | 'runNow' | 'reorder' | 'listRuns' | 'previewNewMessages' | 'listTargets'>;
   failure: (requestId: string, code: string, message: string) => IpcResult;
 }
 
@@ -40,6 +40,10 @@ export async function handleScheduleRequest(request: ScheduleRequest, deps: Sche
   }
   if (request.type === 'agentScheduleRunNow') {
     return { type: request.type, requestId, ok: true, runId: await agentSchedules.runNow(request.scheduleId) };
+  }
+  if (request.type === 'agentScheduleReorder') {
+    await agentSchedules.reorder(request.scheduleIds);
+    return { type: request.type, requestId, ok: true };
   }
   if (request.type === 'listAgentScheduleRuns') {
     return { type: request.type, requestId, ok: true, runs: await agentSchedules.listRuns(request.scheduleId, request.limit) };

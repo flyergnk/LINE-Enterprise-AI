@@ -36,18 +36,20 @@ export const invalidNamesWhitelistFile = (label: string): string => `invalid-nam
 
 // ── 版本白名單 ──
 export const CHECK_MEASURED_VERSION = { command: 'check_version', version: MEASURED_VERSION };
-export const CHECK_MEASURED_SUPPORTED = [{ ok: true, version: MEASURED_VERSION, supported: true }];
+export const CHECK_MEASURED_SUPPORTED = [{ ok: true, version: MEASURED_VERSION, profileVersion: MEASURED_VERSION, measured: true }];
+/** 比已量測版本新的版本：用比它舊的已量測版本中最新的一版，measured 為 false。 */
 export const UNKNOWN_VERSION_CASE: ContractCase = {
   requests: [{ command: 'check_version', version: UNKNOWN_VERSION }],
-  expected: [{ ok: false, code: 'uia_version_unsupported', version: UNKNOWN_VERSION, supportedVersions: [MEASURED_VERSION] }],
+  expected: [{ ok: true, version: UNKNOWN_VERSION, profileVersion: MEASURED_VERSION, measured: false }],
 };
-export const OTHER_WHITELIST_EXPECTED = [{ ok: false, code: 'uia_version_unsupported', version: MEASURED_VERSION, supportedVersions: ['99.0.0.1'] }];
+/** 白名單只有比 LINE 新的版本：沒有更舊的，用最舊的一版。 */
+export const OTHER_WHITELIST_EXPECTED = [{ ok: true, version: MEASURED_VERSION, profileVersion: '99.0.0.1', measured: false }];
 export const UNKNOWN_VERSION_PARSE_CASE: ContractCase = {
   requests: [
     { command: 'parse_chat_item', version: UNKNOWN_VERSION, title: NAME, name: NAME },
     { command: 'match_title', version: UNKNOWN_VERSION, current: NAME, expected: NAME },
   ],
-  expected: ['uia_version_unsupported', 'uia_version_unsupported'],
+  expected: [true, true],
 };
 export const WHITELIST_UNREADABLE_EXPECTED = [{ ok: false, code: 'uia_whitelist_unreadable' }];
 export const WHITELIST_INVALID_EXPECTED = [{ ok: false, code: 'uia_whitelist_invalid' }];
@@ -99,7 +101,7 @@ export const CHAT_KIND_CASE: ContractCase = {
 };
 export const CHAT_KIND_INVALID_CASE: ContractCase = {
   requests: [{ command: 'chat_kind', version: UNKNOWN_VERSION, name: '撥號' }, { command: 'chat_kind', version: MEASURED_VERSION }],
-  expected: ['uia_version_unsupported', 'uia_argument_invalid'],
+  expected: [undefined, 'uia_argument_invalid'],
 };
 
 // ── open_chat：Invoke 前看已開啟的聊天室 ──
@@ -445,8 +447,8 @@ export const ECHO_ID_CASE: ContractCase = {
     { id: 'req-a', command: 'check_version', version: MEASURED_VERSION },
   ],
   expected: [
-    { id: 7, ok: true, version: MEASURED_VERSION, supported: true },
-    { id: 'req-a', ok: true, version: MEASURED_VERSION, supported: true },
+    { id: 7, ok: true, version: MEASURED_VERSION, profileVersion: MEASURED_VERSION, measured: true },
+    { id: 'req-a', ok: true, version: MEASURED_VERSION, profileVersion: MEASURED_VERSION, measured: true },
   ],
 };
 export const MALFORMED_REQUEST_CASE: ContractCase = {

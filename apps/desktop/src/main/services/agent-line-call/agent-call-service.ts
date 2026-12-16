@@ -33,9 +33,9 @@ export const AGENT_CALL_TRACE_LIMIT = 40;
 export const AGENT_CALL_TRACE_WINDOW_MS = 60_000;
 /** At most this many media rows (`media_*`) for one call. */
 export const AGENT_CALL_MEDIA_ROW_LIMIT = 30;
-/** The code limit is the limit of `call_answer_failed:<cause>` (67 characters), so a real answer code is never replaced. The longest audit detail is about 136 characters (limit 160). */
+/** The code limit is the limit of `call_answer_failed:<cause>` (67 characters), so a real answer code is never replaced. The longest audit detail is about 149 characters (limit 160): `agent_call:voice:` + code + `:` + info of 64 characters. */
 const TRACE_CODE_PATTERN = /^[A-Za-z0-9_.:-]{1,67}$/;
-const TRACE_INFO_PATTERN = /^[A-Za-z0-9_.:-]{1,40}$/;
+const TRACE_INFO_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 type Calls = Pick<OfficialLineCallRepository, 'hasDirectChat' | 'ensureCallDeviceId' | 'appendLog'>;
 
@@ -215,6 +215,14 @@ export class AgentCallService {
   traceVoice(callId: string, code: string, info?: string): void {
     const session = this.session ?? this.lastClosed;
     if (session && session.callId === callId) this.trace(session.accountId, callId, 'voice', code, info);
+  }
+
+  /**
+   * One stage record of the warm call Agent (stage `voice`, no call id): the warm process lives outside a call. The same budget and the same code
+   * and info rules as the records of a call. `accountId` is the Agent account.
+   */
+  traceWarm(accountId: string, code: string, info?: string): void {
+    this.trace(accountId, null, 'voice', code, info);
   }
 
   /** The current call state (the voice service reads it). */

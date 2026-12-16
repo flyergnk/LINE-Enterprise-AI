@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ChatTypeSchema } from './account.js';
+import { CLAUDE_MODEL_ALIASES } from './agent-models.js';
 
 /**
  * Official LINE control, desktop settings page (docs/architecture/official-line-control.md, 介面). These schemas are for the renderer IPC only.
@@ -36,10 +37,15 @@ export const OfficialLineControlGetStateResultSchema = z.strictObject({
 export type OfficialLineControlStateDto = z.infer<typeof OfficialLineControlGetStateResultSchema>;
 
 export const OfficialLineControlCheckEnvironmentRequestSchema = z.strictObject({});
-/** `supported` true: the client version is in the whitelist. Otherwise `code` is the real code (`environment_check_*`) and `cause` the code below it. */
+/**
+ * `supported` true: the environment check passed (structure checkpoints). `version` is the LINE version, `profileVersion` the version of the
+ * setting in use, `measured` true when both are equal. Otherwise `code` is the real code (`environment_check_*`) and `cause` the code below it.
+ */
 export const OfficialLineControlCheckEnvironmentResultSchema = z.strictObject({
   supported: z.boolean(),
   version: z.string().max(64).nullable(),
+  profileVersion: z.string().max(64).nullable(),
+  measured: z.boolean().nullable(),
   code: CodeSchema.nullable(),
   cause: CodeSchema.nullable(),
 });
@@ -199,7 +205,9 @@ export const OFFICIAL_LINE_VOICE_ITEMS = ['program', 'small', 'medium', 'large-v
 export const OFFICIAL_LINE_VOICE_ANSWER_DELAY_MAX_MS = 30000;
 /** The fixed text of the output test and of the listen test. */
 export const OFFICIAL_LINE_VOICE_TEST_TEXT = '這是語音輸出測試。';
-export const OFFICIAL_LINE_VOICE_SETTING_NAMES = ['route', 'answerDelayMs', 'outputDevice', 'openaiModel', 'localModel', 'ttsVoice', 'whisperBackend'] as const;
+/** The model of the call Agent turns: `default` is `haiku`; the others are the Claude aliases of the shared list. */
+export const OFFICIAL_LINE_VOICE_CALL_AGENT_MODELS = ['default', ...CLAUDE_MODEL_ALIASES] as const;
+export const OFFICIAL_LINE_VOICE_SETTING_NAMES = ['route', 'answerDelayMs', 'outputDevice', 'openaiModel', 'localModel', 'ttsVoice', 'whisperBackend', 'callAgentModel'] as const;
 
 export type OfficialLineVoiceItem = typeof OFFICIAL_LINE_VOICE_ITEMS[number];
 export type OfficialLineVoiceSettingName = typeof OFFICIAL_LINE_VOICE_SETTING_NAMES[number];
@@ -214,6 +222,7 @@ export const OfficialLineVoiceSettingsSchema = z.strictObject({
   /** A voice name, or `default`. */
   ttsVoice: z.string().min(1).max(512),
   whisperBackend: z.enum(OFFICIAL_LINE_VOICE_WHISPER_BACKENDS),
+  callAgentModel: z.enum(OFFICIAL_LINE_VOICE_CALL_AGENT_MODELS),
 });
 export type OfficialLineVoiceSettingsDto = z.infer<typeof OfficialLineVoiceSettingsSchema>;
 
@@ -244,6 +253,8 @@ export const OfficialLineControlGetVoiceSettingsResultSchema = OfficialLineVoice
   voices: z.array(OfficialLineVoiceNameSchema).nullable(),
   /** The NVIDIA GPU check of this computer (nvidia-smi, no network): `driverOk` is true when the driver supports CUDA 12.4 (551.61 or newer on Windows). */
   gpu: z.strictObject({ nvidia: z.boolean(), driverOk: z.boolean(), name: z.string().max(128).nullable(), driver: z.string().max(32).nullable() }),
+  /** The precondition code of the last check of the voice service that did not pass (an environment or settings state); null when none. */
+  notReady: z.string().regex(/^[A-Za-z0-9_:.-]{1,200}$/).nullable(),
 });
 export type OfficialLineVoiceSettingsViewDto = z.infer<typeof OfficialLineControlGetVoiceSettingsResultSchema>;
 

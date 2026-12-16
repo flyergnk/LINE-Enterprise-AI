@@ -26,7 +26,7 @@
 </tr>
 </table>
 
-v1.0.597 · Agent 帳號可以接聽 1 對 1 語音來電（預設關閉）、本地語音路線支援 NVIDIA GPU 語音辨識、通話聲音更穩定，以及排程的「立即執行」按鈕。 [v1.0.581 → v1.0.597 版本說明](docs/releases/v1.0.597.md) · [v1.0.581](docs/releases/v1.0.581.md)
+v1.1.4 · OpenAI 通話可以使用 MCP 工具、環境檢查一鍵安裝 VB-CABLE、排程與任務改用官方 LINE 工具，以及排程分頁、拖曳排序與個別模型。 [v1.0.597 → v1.1.4 版本說明](docs/releases/v1.1.4.md) · [v1.0.597](docs/releases/v1.0.597.md)
 
 ## 安裝
 

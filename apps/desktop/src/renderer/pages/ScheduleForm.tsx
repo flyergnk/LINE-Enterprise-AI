@@ -18,6 +18,7 @@ import { NewMessagesPreview } from './ScheduleNewMessagesPreview.js';
 import { ScheduleForwardSender } from './ScheduleForwardSender.js';
 import { PROVIDER_OPTIONS, providerLabel } from '../providerLabel.js';
 import { ScheduleMentionMembers } from './ScheduleMentionMembers.js';
+import { useProviderModels } from '../useProviderModels.js';
 
 /** Providers the Agent room can run a job with (signed in, or status not yet known); all of them while the status list is empty. */
 export function availableProviders(providers: readonly ProviderStatus[] | undefined): AgentProvider[] {
@@ -48,13 +49,16 @@ const toSendTarget = (target: AgentScheduleTarget): AgentScheduleSendTarget | nu
 export type ScheduleFormResult = { ok: true } | { ok: false; message: string };
 
 /** Create/edit dialog. `onSubmit` resolves with the localized server error, if any. */
-export function ScheduleForm({ api, schedule, defaultProvider, providers, accounts, onSubmit, onClose, onDelete, history }: {
+export function ScheduleForm({ api, schedule, defaultProvider, providers, accounts, onSubmit, onClose, onDelete, onRunNow, runNowDisabled, history }: {
   api: DesktopApi; schedule: AgentSchedule | null; defaultProvider: AgentProvider; providers?: readonly ProviderStatus[];
   /** The accounts with their roles; stored account references become live account ids in the form. */
   accounts?: ScheduleAccountRoles;
   onSubmit: (input: AgentScheduleCreateInput) => Promise<ScheduleFormResult>; onClose: () => void;
   /** Existing schedule only: asks the page to confirm and delete it. */
   onDelete?: (element: HTMLElement) => void;
+  /** Existing schedule only: asks the page to confirm and run the saved schedule once now. */
+  onRunNow?: (element: HTMLElement) => void;
+  runNowDisabled?: boolean;
   /** Existing schedule only: the run history section. */
   history?: React.ReactNode;
 }) {
@@ -71,7 +75,7 @@ export function ScheduleForm({ api, schedule, defaultProvider, providers, accoun
   const dialogRef = useRef<HTMLElement>(null);
   const [initialJson] = useState(() => JSON.stringify(form));
   const [failTick, setFailTick] = useState(0);
-  const ids = { messageText: useId(), title: useId(), prompt: useId(), focus: useId(), time: useId(), once: useId(), minutes: useId(), anchor: useId(), cron: useId(), lookback: useId(), provider: useId(), jitter: useId(), heading: useId(), enabled: useId(), agentPrompt: useId(), residentHours: useId() };
+  const ids = { messageText: useId(), title: useId(), prompt: useId(), focus: useId(), time: useId(), once: useId(), minutes: useId(), anchor: useId(), cron: useId(), lookback: useId(), provider: useId(), model: useId(), jitter: useId(), heading: useId(), enabled: useId(), agentPrompt: useId(), residentHours: useId() };
   const errorIds = { messageText: useId(), title: useId(), prompt: useId(), targets: useId(), keywords: useId(), rules: useId(), focus: useId(), recurrence: useId(), window: useId(), delivery: useId(), mention: useId(), actions: useId(), agentPrompt: useId(), agentTarget: useId(), residentHours: useId() };
   // A new_messages form that loses its last llm rule hides the resident fields and clears them.
   const set = (patch: Partial<ScheduleFormState>) => {
@@ -112,11 +116,13 @@ export function ScheduleForm({ api, schedule, defaultProvider, providers, accoun
   // Only the providers the Agent room offers: signed in (or not yet known). A saved schedule keeps its own provider in the list.
   const providerOptions = PROVIDER_OPTIONS.filter((provider) => provider === form.provider || availableProviders(providers).includes(provider));
   const isMessage = form.taskType === 'message';
-  const isForward=form.taskType==='message_forward';
-  const isImageText=isForward&&form.forwardMode==='image_text';
+  const isForward=form.taskType==='message_forward';  const isImageText=isForward&&form.forwardMode==='image_text';
   const isNewMessages = form.taskType === 'new_messages';
   const isProgram = isProgramTask(form.taskType);
   const usesLlm = formUsesLlm(form);
+  // The model select shows with the provider select: an Agent run needs a provider.
+  const showsModel = usesLlm || (isForward && (isImageText ? form.imageVerify : form.actAgent));
+  const modelList = useProviderModels(api, form.provider);
   const showsWindow = !isMessage && !isForward && (form.taskType !== 'custom' || form.targets.length > 0);
   const promptLength = form.prompt.trim().length;
   const messageLength = form.messageText.trim().length;
@@ -331,10 +337,21 @@ export function ScheduleForm({ api, schedule, defaultProvider, providers, accoun
 
         <div className="schedule-settings">
           {(usesLlm || (isForward && (isImageText ? form.imageVerify : form.actAgent))) && <><label htmlFor={ids.provider} className="schedule-label">{text('fieldProvider')}</label>
-            <select name="provider" id={ids.provider} value={form.provider} onChange={(event) => set({ provider: event.target.value as AgentProvider })}>{providerOptions.map((provider) => <option key={provider} value={provider}>{providerLabel(provider)}</option>)}</select></>}
+            <select name="provider" id={ids.provider} value={form.provider} onChange={(event) => set({ provider: event.target.value as AgentProvider, model: '' })}>{providerOptions.map((provider) => <option key={provider} value={provider}>{providerLabel(provider)}</option>)}</select></>}
           <span className="schedule-label" id={ids.enabled}>{text('fieldEnabled')}</span>
           <button type="button" role="switch" aria-checked={form.enabled} aria-labelledby={ids.enabled} className="schedule-switch" onClick={() => set({ enabled: !form.enabled })}><span className="schedule-switch-thumb" /></button>
         </div>
+
+        {showsModel && <div className="schedule-settings schedule-model-row">
+          <label htmlFor={ids.model} className="schedule-label">{text('fieldModel')}</label>
+          <select name="model" id={ids.model} value={form.model} onChange={(event) => set({ model: event.target.value })}>
+            <option value="">{text('modelDefault')}</option>
+            {(modelList.models ?? []).map((option) => <option key={option.id} value={option.id}>{option.name === option.id ? option.id : `${option.name} (${option.id})`}</option>)}
+            {form.model !== '' && !(modelList.models ?? []).some((option) => option.id === form.model) && <option value={form.model}>{form.model}{text('modelNotInList')}</option>}
+          </select>
+          <button type="button" disabled={modelList.loading} onClick={modelList.reload}>{text('modelRefresh')}</button>
+          {modelList.error && <span className="schedule-hint" role="status">{text('modelListFailed', { arg0: modelList.error })}</span>}
+        </div>}
 
         {canBeResident(form) && <div className="schedule-field">
           <label className="schedule-check"><input type="checkbox" name="resident" checked={form.resident} onChange={(event) => set({ resident: event.target.checked })} />{text('fieldResident')}</label>
@@ -355,6 +372,7 @@ export function ScheduleForm({ api, schedule, defaultProvider, providers, accoun
         <div role="alert" aria-live="assertive" className="schedule-error schedule-server-error">{serverError}</div>
         <div className="modal-actions schedule-footer">
           {onDelete && schedule && <button type="button" className="schedule-delete schedule-delete-left" aria-label={text('removeSchedule', { arg0: schedule.title })} onClick={(event) => onDelete(event.currentTarget)} disabled={saving}>{text('remove')}</button>}
+          {onRunNow && schedule && <button type="button" className="schedule-run-now" title={text('runNowHint')} disabled={saving || runNowDisabled === true} onClick={(event) => onRunNow(event.currentTarget)}>{text('runNow')}</button>}
           <button type="button" onClick={onClose} disabled={saving}>{text('cancel')}</button>
           <button type="submit" className="primary" disabled={saving}>{saving ? text('saving') : text('save')}</button>
         </div>

@@ -309,7 +309,7 @@ export const PURE_CLIENT_ARGS = ['--pure'];
 export const PURE_CLIENT_TIMEOUT_MS = 20_000;
 export const CHECK_VERSION_COMMAND = 'check_version';
 export const PURE_CLIENT_CASES: { params: Record<string, unknown>; expected: unknown }[] = [
-  { params: { version: MEASURED_VERSION }, expected: { ok: true, version: MEASURED_VERSION, supported: true } },
+  { params: { version: MEASURED_VERSION }, expected: { ok: true, version: MEASURED_VERSION, profileVersion: MEASURED_VERSION, measured: true } },
   { params: {}, expected: { ok: false, code: 'uia_argument_invalid', argument: 'version' } },
 ];
 export const MISSING_RESOURCE_ROOT = `${LINE_UIA_RESOURCE_ROOT}.missing`;

@@ -25,6 +25,8 @@ export { SEND_LOG_ERROR_CODES, SEND_LOG_INVALID_LOWER_CODE, SEND_LOG_ITEM_KINDS,
   SEND_LOG_OUTER_CODE_PATTERN, SEND_LOG_STATUSES, approvalLogState, createSendLogger, formatErrorCode } from './system/send-log.js';
 export type { SendLogErrorCode, SendLogInput, SendLogItemKind, SendLogRow, SendLogStatus, SendLogStore, SendLogWriteResult,
   SendLogger } from './system/send-log.js';
+export { createSendExpectations, sendTextHash } from './system/send-expectations.js';
+export type { SendExpectationHandle, SendExpectationInput, SendExpectationRow, SendExpectationStore, SendExpectations } from './system/send-expectations.js';
 // Find flow (phase 3a): the dispatcher, the expectation builder and the UIA lock.
 export { FIND_CHAT_ERROR_CODES, findChat } from './find/find-chat.js';
 export type { FindChatConfig, FindChatDeps, FindChatErrorCode, FindChatRequest, FindChatResult, FindChatStore } from './find/find-chat.js';

@@ -26,7 +26,7 @@ import {
 
 import { toAccountRefs } from './account-ref.js';
 
-export type AgentScheduleErrorCode = 'SCHEDULE_NOT_FOUND' | 'SCHEDULE_LIMIT' | 'SCHEDULE_RESIDENT_LIMIT' | 'SCHEDULE_NO_FUTURE_TIME' | 'SCHEDULE_INVALID' | 'SCHEDULE_INVALID_TARGET' | 'SCHEDULE_RUN_ACTIVE' | 'SCHEDULE_AGENT_NOT_LOGGED_IN';
+export type AgentScheduleErrorCode = 'SCHEDULE_NOT_FOUND' | 'SCHEDULE_LIMIT' | 'SCHEDULE_RESIDENT_LIMIT' | 'SCHEDULE_NO_FUTURE_TIME' | 'SCHEDULE_INVALID' | 'SCHEDULE_INVALID_TARGET' | 'SCHEDULE_RUN_ACTIVE' | 'SCHEDULE_AGENT_NOT_LOGGED_IN' | 'SCHEDULE_ORDER_STALE';
 
 /** Message of an external update or delete that names a schedule created in the app. */
 const APP_SCHEDULE_MESSAGE = 'This schedule was created in the app. The external client can change only the schedules it created.';
@@ -117,6 +117,10 @@ export function planNextFire(recurrence: AgentScheduleRecurrence, timezone: stri
 }
 /** Serializes enabled-count checks so two concurrent creates cannot both pass the limit. */
 const SCHEDULE_LIMIT_LOCK = 0x5c4ed01;
+/** Serializes the display order: a create reads the highest position and a reorder writes all positions. */
+const SCHEDULE_ORDER_LOCK = 0x5c4ed02;
+/** A finished one-time schedule (the "ended" tab of the schedule page). Same rule as isArchivedSchedule in the renderer. */
+const ARCHIVED_SQL = `(recurrence_kind = 'once' AND NOT enabled AND last_fire_at IS NOT NULL AND last_outcome IS DISTINCT FROM 'submitting')`;
 
 export interface AgentScheduleClaim {
   runId: string;
@@ -125,6 +129,8 @@ export interface AgentScheduleClaim {
   title: string;
   prompt: string;
   provider: AgentProvider;
+  /** The schedule model; null = the default model of the provider. */
+  model: string | null;
   recurrence: AgentScheduleRecurrence;
   timezone: string;
   targets: AgentScheduleTarget[];
@@ -144,7 +150,7 @@ export interface AgentScheduleClaimResult {
 }
 
 interface ScheduleRow {
-  schedule_id: string; title: string; prompt: string; provider: AgentProvider; recurrence: AgentScheduleRecurrence; timezone: string;
+  schedule_id: string; title: string; prompt: string; provider: AgentProvider; model: string | null; recurrence: AgentScheduleRecurrence; timezone: string;
   targets: AgentScheduleTarget[]; task: AgentScheduleTask; task_window: AgentScheduleWindow; delivery: AgentScheduleDelivery;
   external_account_scope: string[] | null;
   enabled: boolean; jitter_minutes: number; next_fire_at: Date | null; next_nominal_at: Date | null; last_fire_at: Date | null; last_outcome: AgentScheduleRunOutcome | null;
@@ -153,7 +159,7 @@ interface ScheduleRow {
 }
 interface RunRow { run_id: string; schedule_id: string; scheduled_for: Date; outcome: AgentScheduleRunOutcome; job_id: string | null; reply_preview: string | null; created_at: Date; forwarding?:AgentScheduleRun['forwarding'] }
 
-const COLUMNS = `schedule_id, title, prompt, provider, recurrence, timezone, targets, task, task_window, delivery, enabled, jitter_minutes, next_fire_at, next_nominal_at, last_fire_at, last_outcome, created_at, updated_at, external_account_scope, resident, resident_restart_hours`;
+const COLUMNS = `schedule_id, title, prompt, provider, model, recurrence, timezone, targets, task, task_window, delivery, enabled, jitter_minutes, next_fire_at, next_nominal_at, last_fire_at, last_outcome, created_at, updated_at, external_account_scope, resident, resident_restart_hours`;
 
 /**
  * Runs that move the since_last_run window forward. Every task counts 'submitted'. A new_messages task also counts the outcomes of a run
@@ -166,7 +172,7 @@ const countedOutcomesSql = (taskType: string): string =>
 
 const iso = (value: Date): string => value.toISOString();
 const toSchedule = (row: ScheduleRow): AgentSchedule => ({
-  scheduleId: row.schedule_id, title: row.title, prompt: row.prompt, provider: row.provider, recurrence: row.recurrence,
+  scheduleId: row.schedule_id, title: row.title, prompt: row.prompt, provider: row.provider, model: row.model, recurrence: row.recurrence,
   timezone: row.timezone, targets: row.targets, task: row.task, window: row.task_window, delivery: row.delivery, enabled: row.enabled, jitterMinutes: row.jitter_minutes,
   execution: scheduleExecutionKind(row.task), mayUseLlm: scheduleMayUseLlm(row.task), nextFireAt: row.next_fire_at ? iso(row.next_fire_at) : null,
   lastFireAt: row.last_fire_at ? iso(row.last_fire_at) : null, lastOutcome: row.last_outcome,
@@ -200,8 +206,31 @@ export class AgentScheduleRepository {
   }
 
   async list(): Promise<AgentSchedule[]> {
-    const result = await this.pool.query<ScheduleRow>(`SELECT ${COLUMNS} FROM agent_schedules ORDER BY created_at ASC, schedule_id ASC`);
+    const result = await this.pool.query<ScheduleRow>(`SELECT ${COLUMNS} FROM agent_schedules ORDER BY display_order ASC, created_at ASC, schedule_id ASC`);
     return result.rows.map(toSchedule);
+  }
+
+  /**
+   * Writes the display order of the active schedules (all schedules that are not ended). `scheduleIds` is the full list in the new order.
+   * The rows are locked first; a list that differs from the current set of active schedules throws SCHEDULE_ORDER_STALE.
+   * Active schedules take the positions 1..N in the given order; ended schedules take N+1.. in their current order.
+   */
+  async reorder(scheduleIds: readonly string[]): Promise<void> {
+    await this.transaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock($1)', [SCHEDULE_ORDER_LOCK]);
+      const locked = await client.query<{ schedule_id: string; archived: boolean }>(
+        `SELECT schedule_id, ${ARCHIVED_SQL} AS archived FROM agent_schedules ORDER BY display_order ASC, created_at ASC, schedule_id ASC FOR UPDATE`);
+      const active = locked.rows.filter((row) => !row.archived).map((row) => row.schedule_id);
+      const ended = locked.rows.filter((row) => row.archived).map((row) => row.schedule_id);
+      const given = new Set(scheduleIds);
+      if (given.size !== scheduleIds.length || given.size !== active.length || active.some((id) => !given.has(id))) {
+        throw new AgentScheduleError('SCHEDULE_ORDER_STALE', 'The list of schedules changed. Reload the list and try again.');
+      }
+      const ordered = [...scheduleIds, ...ended];
+      await client.query(
+        `UPDATE agent_schedules s SET display_order = o.position::integer
+         FROM unnest($1::uuid[]) WITH ORDINALITY AS o(schedule_id, position) WHERE s.schedule_id = o.schedule_id AND s.display_order <> o.position::integer`, [ordered]);
+    });
   }
 
   async listExternalScoped(accountIds: readonly string[]): Promise<AgentSchedule[]> {
@@ -217,7 +246,7 @@ export class AgentScheduleRepository {
             AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(targets) AS target WHERE NOT (target->>'accountId' = ANY($1::text[])))
             AND (delivery->>'mode' <> 'line_target' OR delivery->'target'->>'accountId' = ANY($1::text[]))
             AND COALESCE(task->'actions'->'agent'->'target'->>'accountId' = ANY($1::text[]), true))
-        ORDER BY created_at ASC, schedule_id ASC`, [allowed]);
+        ORDER BY display_order ASC, created_at ASC, schedule_id ASC`, [allowed]);
       return result.rows.map((row) => ({ ...toSchedule(row), managedBy: row.external_account_scope === null ? 'app' as const : 'external' as const }));
     });
   }
@@ -271,12 +300,14 @@ export class AgentScheduleRepository {
       if (rawInput.enabled && resident) await this.assertResidentRoom(client, null);
       // Store account references, never live account ids.
       const input = await withAccountRefs(client, rawInput);
+      // A new schedule goes last in the list.
+      await client.query('SELECT pg_advisory_xact_lock($1)', [SCHEDULE_ORDER_LOCK]);
       const result = await client.query<ScheduleRow>(
-        `INSERT INTO agent_schedules (title, prompt, provider, recurrence_kind, recurrence, timezone, targets, task, task_window, delivery, enabled, next_fire_at, next_nominal_at, jitter_minutes, external_account_scope, resident, resident_restart_hours)
-         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15, $16, $17) RETURNING ${COLUMNS}`,
+        `INSERT INTO agent_schedules (title, prompt, provider, recurrence_kind, recurrence, timezone, targets, task, task_window, delivery, enabled, next_fire_at, next_nominal_at, jitter_minutes, external_account_scope, resident, resident_restart_hours, model, display_order)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15, $16, $17, $18, (SELECT COALESCE(max(display_order), 0) + 1 FROM agent_schedules)) RETURNING ${COLUMNS}`,
         [input.title, input.prompt, input.provider, input.recurrence.kind, JSON.stringify(input.recurrence), input.timezone,
           JSON.stringify(input.targets), JSON.stringify(input.task), JSON.stringify(input.window), JSON.stringify(input.delivery), input.enabled, next?.fireAt ?? null, next?.nominal ?? null, input.jitterMinutes,
-          externalAccountScope === null ? null : await scopeRefs(client, externalAccountScope), resident, residentRestartHours]);
+          externalAccountScope === null ? null : await scopeRefs(client, externalAccountScope), resident, residentRestartHours, input.model ?? null]);
       return toSchedule(result.rows[0]!);
     });
   }
@@ -300,9 +331,14 @@ export class AgentScheduleRepository {
     // The resident option is checked on the merged row. A patch without the two fields keeps the stored values (the MCP tools never set them).
     const resident = patch.resident ?? current.resident;
     const residentRestartHours = resident ? patch.residentRestartHours ?? current.resident_restart_hours ?? AGENT_SCHEDULE_RESIDENT_RESTART_DEFAULT_HOURS : null;
+    // The model: a named value wins. Without one, the stored model stays; it becomes null when the provider changes or the task is a system message.
+    const mergedProvider = patch.provider ?? current.provider;
+    const mergedTask = patch.task ?? current.task;
+    const model = patch.model !== undefined ? patch.model
+      : mergedProvider !== current.provider || mergedTask.type === 'message' ? null : current.model;
     const invalid = agentScheduleShapeError({ prompt: patch.prompt ?? current.prompt, targets: patch.targets ?? current.targets,
-      task: patch.task ?? current.task, delivery: patch.delivery ?? current.delivery, recurrence,
-      provider: patch.provider ?? current.provider, resident, residentRestartHours: resident ? residentRestartHours : patch.residentRestartHours ?? null });
+      task: mergedTask, delivery: patch.delivery ?? current.delivery, recurrence,
+      provider: mergedProvider, resident, residentRestartHours: resident ? residentRestartHours : patch.residentRestartHours ?? null, model });
     if (invalid) throw new AgentScheduleError('SCHEDULE_INVALID', invalid);
     const timezone = patch.timezone ?? current.timezone;
     const enabled = patch.enabled ?? current.enabled;
@@ -319,14 +355,14 @@ export class AgentScheduleRepository {
       `UPDATE agent_schedules SET title = $2, prompt = $3, provider = $4, recurrence_kind = $5, recurrence = $6::jsonb, timezone = $7,
          targets = $8::jsonb, task = $9::jsonb, task_window = $10::jsonb, delivery = $11::jsonb,
          enabled = $12, next_fire_at = $13, next_nominal_at = $14, jitter_minutes = $15, external_account_scope = $16,
-         resident = $17, resident_restart_hours = $18,
+         resident = $17, resident_restart_hours = $18, model = $19,
          rule_revision = rule_revision + 1, receipt_baseline_at = clock_timestamp(),
          updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')
        WHERE schedule_id = $1 RETURNING ${COLUMNS}`,
       [scheduleId, patch.title ?? current.title, patch.prompt ?? current.prompt, patch.provider ?? current.provider, recurrence.kind,
         JSON.stringify(recurrence), timezone, JSON.stringify(patch.targets ?? current.targets), JSON.stringify(patch.task ?? current.task),
         JSON.stringify(patch.window ?? current.task_window), JSON.stringify(patch.delivery ?? current.delivery), enabled, next?.fireAt ?? null, next?.nominal ?? null, jitterMinutes,
-        externalAccountScope === null ? null : [...new Set(externalAccountScope)], resident, residentRestartHours]);
+        externalAccountScope === null ? null : [...new Set(externalAccountScope)], resident, residentRestartHours, model]);
     return toSchedule(result.rows[0]!);
   }
 
@@ -411,7 +447,7 @@ export class AgentScheduleRepository {
           const previous = await client.query<{ previous: Date | null }>(
             `SELECT max(scheduled_for) AS previous FROM agent_schedule_runs WHERE schedule_id = $1 AND ${countedOutcomesSql('$3::text')} AND scheduled_for < $2`,
             [row.schedule_id, scheduledFor, row.task.type]);
-          claims.push({ runId, scheduleId: row.schedule_id, scheduledFor, title: row.title, prompt: row.prompt, provider: row.provider,
+          claims.push({ runId, scheduleId: row.schedule_id, scheduledFor, title: row.title, prompt: row.prompt, provider: row.provider, model: row.model,
             recurrence: row.recurrence, timezone: row.timezone, targets: row.targets, task: row.task, window: row.task_window, delivery: row.delivery,
             externalAccountScope: row.external_account_scope,
             previousSubmittedFor: previous.rows[0]?.previous ?? null });
@@ -446,7 +482,7 @@ export class AgentScheduleRepository {
       const previous = await client.query<{ previous: Date | null }>(
         `SELECT max(scheduled_for) AS previous FROM agent_schedule_runs WHERE schedule_id = $1 AND ${countedOutcomesSql('$3::text')} AND scheduled_for < $2`,
         [scheduleId, now, row.task.type]);
-      return { runId, scheduleId, scheduledFor: now, title: row.title, prompt: row.prompt, provider: row.provider,
+      return { runId, scheduleId, scheduledFor: now, title: row.title, prompt: row.prompt, provider: row.provider, model: row.model,
         recurrence: row.recurrence, timezone: row.timezone, targets: row.targets, task: row.task, window: row.task_window, delivery: row.delivery,
         externalAccountScope: row.external_account_scope, previousSubmittedFor: previous.rows[0]?.previous ?? null };
     });

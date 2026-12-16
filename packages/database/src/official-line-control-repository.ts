@@ -312,11 +312,20 @@ export class OfficialLineControlRepository {
       confirmedMessageId: row.confirmed_message_id }));
   }
 
-  /** Inserts the delivery confirmation of one send. False when the send already has one. */
-  async insertConfirmation(sendId: string, messageId: string): Promise<boolean> {
-    const result = await this.pool.query(
-      'INSERT INTO official_line_send_confirmations (send_id, message_id) VALUES ($1, $2) ON CONFLICT (send_id) DO NOTHING', [sendId, messageId]);
-    return result.rowCount === 1;
+  // ---- send mark (official_line_send_expectations, migration 204) ----
+
+  /** Writes the expectation of one send item before its UIA action. The text is never stored: only its SHA-256 (null for an image or a file). */
+  async insertSendExpectation(row: { sendId: string; accountId: string; chatType: OfficialLineChatType; chatId: string; kind: 'text' | 'image' | 'file';
+    contentSha256: string | null; jobId: string | null; principalId: string; origin: OfficialLineOrigin }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO official_line_send_expectations (send_id, account_id, chat_type, chat_id, kind, content_sha256, job_id, principal_id, origin)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [row.sendId, row.accountId, row.chatType, row.chatId, row.kind, row.contentSha256, row.jobId, row.principalId, row.origin]);
+  }
+
+  /** Writes the result of the item once. A `failed` item no longer matches. */
+  async settleSendExpectation(sendId: string, outcome: 'sent' | 'unknown' | 'failed'): Promise<void> {
+    await this.pool.query('UPDATE official_line_send_expectations SET outcome = $2, settled_at = clock_timestamp() WHERE send_id = $1 AND outcome IS NULL', [sendId, outcome]);
   }
 
   // ---- Mention candidates ----

@@ -19,7 +19,7 @@ export interface AgentLineCallDispatchDeps {
   calls: Pick<OfficialLineCallRepository, 'isAgentCallEnabled' | 'setAgentCallEnabled' | 'getAgentCallGreeting' | 'setAgentCallGreeting'>;
   accounts: Pick<AccountRepository, 'getAccount'>;
   /** A getter: the wiring exists only in a build with the worker call gateway. Null: the feature never starts, the stored value still changes. */
-  wiring: () => { apply(on: boolean): Promise<void>; readonly running: boolean; readonly lastError: string | null; readonly starting: boolean } | null;
+  wiring: () => { apply(on: boolean): Promise<void>; readonly running: boolean; readonly lastError: string | null; readonly starting: boolean; refreshWarm?(): void } | null;
   failure: (requestId: string, code: string, message: string) => IpcResult;
 }
 
@@ -59,5 +59,7 @@ export async function handleAgentLineCallRequest(request: AgentLineCallRequest, 
     return { type: request.type, requestId, ok: true, ...await readSettings(deps) };
   }
   await calls.setAgentCallGreeting(request.greeting);
+  // The greeting is part of the system prompt of the warm call process: it starts again with the new text.
+  try { deps.wiring()?.refreshWarm?.(); } catch { /* the warm process is an optimization */ }
   return { type: request.type, requestId, ok: true, ...await readSettings(deps) };
 }

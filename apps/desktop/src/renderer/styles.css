@@ -244,7 +244,7 @@ span.avatar-placeholder{background:#e6ecea;color:#6c817d}
 .database-summary-grid dt{margin-bottom:4px;color:var(--secondary);font-size:12px}
 .database-summary-grid dd{margin:0;font-weight:600}
 .database-summary-grid dd[title]{overflow-wrap:anywhere;word-break:break-all;white-space:normal}
-.system-location-rows{display:grid;gap:12px}.system-location-row{display:grid;grid-template-columns:76px minmax(0,1fr);align-items:center;gap:8px}.system-location-row>label,.system-location-row>span{white-space:nowrap;color:var(--secondary)}.system-location-field{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;min-width:0}.system-location-value{display:flex;align-items:center;box-sizing:border-box;min-width:0;min-height:var(--control-height);padding:0 10px;border-radius:6px;background:var(--subtle);white-space:nowrap}.system-location-path{overflow:hidden}.system-location-path-start{flex:none}.system-location-path-middle{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}.system-location-path-tail{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}.system-location-field .button-row{flex:none}.manual-unsend-window-options{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:16px;min-width:0;margin:0;padding:0;border:0}.manual-unsend-window-options label{display:flex;align-items:center;gap:8px;margin:0;white-space:nowrap}.manual-unsend-window-options input[type=radio]{width:16px;height:16px;min-height:0;margin:0;padding:0;accent-color:var(--primary)}@media(max-width:640px){.system-location-row{grid-template-columns:76px minmax(0,1fr);gap:8px}.system-location-field{grid-template-columns:minmax(0,1fr);gap:8px}.system-location-field .button-row{width:100%}}
+.system-location-rows{display:grid;gap:12px}.system-location-row{display:grid;grid-template-columns:76px minmax(0,1fr);align-items:center;gap:8px}.system-location-row>label,.system-location-row>span{white-space:nowrap;color:var(--secondary)}.system-location-field{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;min-width:0}.system-location-value{display:flex;align-items:center;box-sizing:border-box;min-width:0;min-height:var(--control-height);padding:0 10px;border-radius:6px;background:var(--subtle);white-space:nowrap}.system-location-path{overflow:hidden}.system-location-path-start{flex:none}.system-location-path-middle{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}.system-location-path-tail{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}.system-location-field .button-row{flex:none}.system-location-row.system-check-row{display:flex;align-items:center;gap:12px;min-width:0}.system-check-label{display:flex;align-items:center;gap:8px;white-space:nowrap;color:var(--secondary);cursor:pointer}.system-check-row>.muted{flex:1 1 auto;white-space:normal;margin-left:auto;text-align:right;min-width:0}@media(max-width:640px){.system-location-row.system-check-row{flex-wrap:wrap}.system-check-row>.muted{margin-left:0;text-align:left;flex-basis:100%}}.manual-unsend-window-options{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:16px;min-width:0;margin:0;padding:0;border:0}.manual-unsend-window-options label{display:flex;align-items:center;gap:8px;margin:0;white-space:nowrap}.manual-unsend-window-options input[type=radio]{width:16px;height:16px;min-height:0;margin:0;padding:0;accent-color:var(--primary)}@media(max-width:640px){.system-location-row{grid-template-columns:76px minmax(0,1fr);gap:8px}.system-location-field{grid-template-columns:minmax(0,1fr);gap:8px}.system-location-field .button-row{width:100%}}
 .database-modal-scrim{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:24px;background:#17232688}
 .database-settings-dialog{width:min(880px,calc(100vw - 32px));max-height:min(90vh,860px);overflow:auto;box-shadow:0 14px 40px #17232644}
 .database-dialog-header{position:sticky;top:-20px;z-index:1;align-items:start;margin:-20px -20px 16px;padding:20px;background:var(--surface);border-bottom:1px solid var(--border)}
@@ -343,7 +343,13 @@ span.avatar-placeholder{background:#e6ecea;color:#6c817d}
 .job-table.schedule-table th:nth-child(n){width:auto}
 .schedule-table th,.schedule-table td{vertical-align:middle;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .schedule-row-main{cursor:pointer}
-.schedule-archive-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px}
+.schedule-archive-head{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin-bottom:8px}
+.schedules-page>.schedule-tabs{flex:none;margin-bottom:8px}
+.schedule-handle-cell{padding-left:4px;padding-right:0}
+.schedule-drag-handle{border:0;background:none;padding:0 4px;min-height:0;height:auto;color:var(--secondary);cursor:grab;font-size:14px;line-height:1;letter-spacing:-2px}
+.schedule-drag-handle:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.schedule-drag-handle[aria-disabled="true"]{cursor:not-allowed;opacity:.5}
+.schedule-row-main.dragging td{opacity:.5}
 .schedule-time-past{color:var(--secondary)}
 .schedule-row-main:hover td{background:var(--subtle)}
 .schedule-name-button{border:0;background:none;padding:0;min-height:0;height:auto;color:inherit;font:inherit;font-weight:600;text-align:left;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
@@ -510,6 +516,9 @@ span.avatar-placeholder{background:#e6ecea;color:#6c817d}
 .account-source-rename,.account-source-add{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .account-source-add input{flex:1 1 140px;min-width:0}
 .account-source-actions{display:flex;flex-wrap:wrap;gap:6px}
+.provider-model-select{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-width:0}
+.provider-model-select label{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;min-width:0;max-width:100%}
+.provider-model-select select{width:200px;max-width:100%;min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 .account-source-usage{margin:0;padding-left:18px;font-size:12px}
 .project-folders-chat{display:flex;align-items:center;gap:12px;min-width:0}
 .project-folders-chat label{flex:none;white-space:nowrap}

@@ -29,7 +29,7 @@ export interface VoiceSessionEvents {
   /** A non-fatal error. `code` follows the slug style of the audit codes. */
   onError(code: string): void;
   /** One bounded stage record (a fixed code, an optional fixed info, a group). The owner limits the count. */
-  onTrace?(code: string, info?: string, kind?: 'utterance' | 'reply' | 'tts' | 'error' | 'other'): void;
+  onTrace?(code: string, info?: string, kind?: 'utterance' | 'reply' | 'tts' | 'error' | 'tool' | 'other'): void;
 }
 
 /** Input for the instruction text of a call. */

@@ -28,7 +28,7 @@ import { uiaCauseOf, type UiaClient, type UiaResponse } from '../uia-client.js';
  * - `chat_window_verify_failed`：開啟後訊息清單沒有任何一則和目標聊天室的訊息相符；聊天室已開啟，但不能當成目標聊天室（cause：read_messages 失敗時的代碼）。
  * - `chat_window_same_name_open`：要用訊息內容確認，open_chat 因已有標題相符的聊天室開著而沒有點開候選，而開著的那個比對失敗：
  *   它是另一個同名聊天室（cause：uia_open_title_preexisting）。使用者先在 LINE 切到別的聊天室再試。
- * - `chat_window_find_failed`：find_chat 失敗（cause：例如 uia_version_unsupported、uia_filter_switch_failed、uia_client_timeout）。
+ * - `chat_window_find_failed`：find_chat 失敗（cause：例如 uia_filter_switch_failed、uia_client_timeout）。
  * - `chat_window_open_failed`：open_chat 失敗（cause：例如 uia_candidate_changed、uia_open_title_mismatch、uia_chat_kind_mismatch）。
  * - `chat_window_bad_response`：LineUia 的成功回應缺少必要欄位。
  */

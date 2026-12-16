@@ -139,6 +139,13 @@ export const mayCodexAssist = (principalId: string): boolean =>
  * when the tool is in the tool scopes of its token. A task, a schedule, a whitelisted member, a group free-mode job and a sub-agent never have them.
  */
 export const mayUseOfficialLineControl = (principalId: string): boolean => principalId === 'internal:ui' || principalId.startsWith('internal:primary_admin:');
+/**
+ * The three control tools (find, send, delete) also go to a schedule job (`internal:schedule`) and a task job (`internal:task:<taskId>`).
+ * The call tools and the Agent call tools stay with `mayUseOfficialLineControl`.
+ */
+export const mayUseOfficialLineControlTools = (principalId: string): boolean =>
+  mayUseOfficialLineControl(principalId) || principalId === SCHEDULE_PRINCIPAL_ID || principalId.startsWith(TASK_PRINCIPAL_PREFIX);
+const OFFICIAL_LINE_CONTROL_ONLY_TOOL_NAMES: readonly string[] = ['official_line_find_chat', 'official_line_send', 'official_line_delete_message'];
 /** The nine official LINE tools (find, send, delete and the six call tools) share the principal rule and the local-client rule. */
 const isOfficialLineControlToolName = (name: string | null): boolean => name !== null && OFFICIAL_LINE_TOOL_NAMES.includes(name);
 
@@ -718,12 +725,15 @@ export class McpTokenRepository {
     /** True only for the desktop operator, the Primary Admin and a task run (codex_assist); a hint for tools/list, tools/call re-checks. */
     codexAssist: boolean;
     /** True only for the desktop operator and the Primary Admin (official_line_find_chat); a hint for tools/list, tools/call re-checks. */
-    officialLineControl: boolean }> {
+    officialLineControl: boolean;
+    /** True for the same principals and for a schedule job and a task job (find, send, delete only); a hint for tools/list, tools/call re-checks. */
+    officialLineControlTools: boolean }> {
     return this.withMcpTransaction(input.signal, async (client) => {
       const resolved = await this.resolveInternalPrincipal(client, input.context, null, true);
       const adminDirect = (await this.primaryAdminDirectJobAccount(client, input.context, resolved.principalId)) !== null;
       return { taskCaller: agentTaskCallerOf(resolved.principalId), codexAssist: mayCodexAssist(resolved.principalId),
         officialLineControl: mayUseOfficialLineControl(resolved.principalId),
+        officialLineControlTools: mayUseOfficialLineControlTools(resolved.principalId),
         mcpExtensionTools: mayManageMcpExtensions(resolved.principalId),
         permissions: resolved.permissions, roomHistory: resolved.history.allowed, lineSend: mayLineSend(resolved.principalId),
         lineSendOwnChatFiles: resolvedLineSendAbility(resolved.principalId, resolved.chatFolderScope) === 'own_chat_files',
@@ -1188,7 +1198,10 @@ export class McpTokenRepository {
       // A permitted principal with no active PRIMARY_ADMIN account is not refused here (the same as the external path): the call is audited as
       // allowed with empty account scopes, and the find flow answers official_line_no_primary_admin.
       if (isOfficialLineControlToolName(input.toolName)) {
-        if (!mayUseOfficialLineControl(principalId)) {
+        // A schedule job and a task job may call the three control tools only; the call tools stay with the operator and the Primary Admin.
+        const principalMayCall = OFFICIAL_LINE_CONTROL_ONLY_TOOL_NAMES.includes(input.toolName ?? '')
+          ? mayUseOfficialLineControlTools(principalId) : mayUseOfficialLineControl(principalId);
+        if (!principalMayCall) {
           await this.insertAudit(client, {
             tokenId: null, principalId, initiator: 'internal_agent', action: 'AUTH_REJECTED', toolName: input.toolName,
             accountScopes: [], grantVersion: null, disposition: 'SCOPE_DENIED', resultCount: null,

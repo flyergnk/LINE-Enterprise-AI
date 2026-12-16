@@ -32,6 +32,7 @@ export type { FileDialogConfig, FileDialogErrorCode, FileDialogSender, SendFileR
 // 檢查層：環境檢查、狀態檢查、結果檢查（T5.3），由系統組合。
 export { createEnvironmentChecker, ENVIRONMENT_CHECK_ERROR_CODES, environmentCheckCode, parseCheckpoints } from './check/environment.js';
 export type { EnvironmentCheckErrorCode, EnvironmentCheckpoint, EnvironmentChecker, EnvironmentCheckResult } from './check/environment.js';
+export { createMainWindowRestoringChecker } from './check/main-window.js';
 export { createStateChecker, STATE_CHECK_ERROR_CODES, stateCheckCode } from './check/state-check.js';
 export type { StateChecker, StateCheckErrorCode, StateCheckResult } from './check/state-check.js';
 export { createResultChecker, RESULT_CHECK_ERROR_CODES, SEND_RESULTS } from './check/result-check.js';

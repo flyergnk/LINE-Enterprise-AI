@@ -12,6 +12,7 @@ import { AgentScheduleCreateInputSchema, AgentScheduleListRunsInputSchema, Agent
 import { AGENT_STATUS_ROTATION_INTERVAL_SECONDS_MAX, AGENT_STATUS_ROTATION_INTERVAL_SECONDS_MIN } from './agent-status-rotation.js';
 import { DownloadBridgeIntervalsSchema } from './download-bridge-intervals.js';
 import { AgentResidentLimitsSchema } from './agent-resident-limits.js';
+import { ProviderDefaultModelsSchema, ProviderModelsRequestSchema, ProviderModelsResultSchema } from './agent-models.js';
 import { AutoResponderRuleSchema, AutoResponderSettingsSchema, validateAutoresponderConfig } from './autoresponder.js';
 import { AccountModeSchema, ChatTypeSchema, ConversationKeySchema, LineTransportKindSchema, TalkConversationKeySchema, WritableConversationKeySchema } from './account.js';
 import { ChromeLtsmInstallResultSchema, ChromeLtsmStatusSchema, ChromeLtsmUnavailableStatusSchema } from './chrome-login.js';
@@ -260,6 +261,9 @@ export const IpcRequestSchema = z.discriminatedUnion('type', [
   RequestIdSchema.extend({ type: z.literal('setLineSquareReceive'), enabled: z.boolean() }),
   RequestIdSchema.extend({ type: z.literal('getAgentResidentLimits') }),
   RequestIdSchema.extend({ type: z.literal('setAgentResidentLimits'), limits: AgentResidentLimitsSchema }),
+  RequestIdSchema.extend({ type: z.literal('agentProviderModels'), ...ProviderModelsRequestSchema.shape }),
+  RequestIdSchema.extend({ type: z.literal('getProviderDefaultModels') }),
+  RequestIdSchema.extend({ type: z.literal('setProviderDefaultModels'), models: ProviderDefaultModelsSchema }),
   /** Friends tab opened: one conversation catalog refresh from LINE. Main allows one for each account in 60 seconds. */
   RequestIdSchema.extend({ type: z.literal('refreshLineCatalog'), accountId: IdSchema }),
   RequestIdSchema.extend({ type: z.literal('getAgentPersona') }),
@@ -350,6 +354,7 @@ export const IpcRequestSchema = z.discriminatedUnion('type', [
   RequestIdSchema.extend({ type: z.literal('updateAgentSchedule'), scheduleId: z.uuid(), patch: AgentScheduleUpdatePatchSchema }),
   RequestIdSchema.extend({ type: z.literal('deleteAgentSchedule'), scheduleId: z.uuid() }),
   RequestIdSchema.extend({ type: z.literal('agentScheduleRunNow'), scheduleId: z.uuid() }),
+  RequestIdSchema.extend({ type: z.literal('agentScheduleReorder'), scheduleIds: z.array(z.uuid()).max(500) }),
   RequestIdSchema.merge(AgentScheduleListRunsInputSchema).extend({ type: z.literal('listAgentScheduleRuns') }),
   RequestIdSchema.merge(AgentScheduleListTargetsInputSchema).extend({ type: z.literal('listAgentScheduleTargets') }),
   RequestIdSchema.extend({ type: z.literal('previewAgentScheduleNewMessages'), preview: AgentSchedulePreviewNewMessagesInputSchema }),
@@ -725,6 +730,9 @@ export const IpcResultSchema = z.union([
     z.strictObject({ type: z.literal('setLineSquareReceive'), requestId: IdSchema, ok: z.literal(true), enabled: z.boolean() }),
     z.strictObject({ type: z.literal('getAgentResidentLimits'), requestId: IdSchema, ok: z.literal(true), limits: AgentResidentLimitsSchema }),
     z.strictObject({ type: z.literal('setAgentResidentLimits'), requestId: IdSchema, ok: z.literal(true), limits: AgentResidentLimitsSchema }),
+    z.strictObject({ type: z.literal('agentProviderModels'), requestId: IdSchema, ok: z.literal(true), ...ProviderModelsResultSchema.shape }),
+    z.strictObject({ type: z.literal('getProviderDefaultModels'), requestId: IdSchema, ok: z.literal(true), models: ProviderDefaultModelsSchema }),
+    z.strictObject({ type: z.literal('setProviderDefaultModels'), requestId: IdSchema, ok: z.literal(true), models: ProviderDefaultModelsSchema }),
     z.strictObject({ type: z.literal('getAgentPersona'), requestId: IdSchema, ok: z.literal(true), persona: AgentPersonaSchema }),
     z.strictObject({ type: z.literal('setAgentPersona'), requestId: IdSchema, ok: z.literal(true), persona: AgentPersonaSchema }),
     z.strictObject({ type: z.literal('setAutoResponderSettings'), requestId: IdSchema, ok: z.literal(true), version: z.number().int().positive() }),
@@ -811,6 +819,7 @@ export const IpcResultSchema = z.union([
     z.strictObject({ type: z.literal('updateAgentSchedule'), requestId: IdSchema, ok: z.literal(true), schedule: AgentScheduleSchema }),
     z.strictObject({ type: z.literal('deleteAgentSchedule'), requestId: IdSchema, ok: z.literal(true) }),
     z.strictObject({ type: z.literal('agentScheduleRunNow'), requestId: IdSchema, ok: z.literal(true), runId: z.uuid() }),
+    z.strictObject({ type: z.literal('agentScheduleReorder'), requestId: IdSchema, ok: z.literal(true) }),
     z.strictObject({ type: z.literal('listAgentScheduleRuns'), requestId: IdSchema, ok: z.literal(true), runs: z.array(AgentScheduleRunSchema).max(50) }),
     z.strictObject({ type: z.literal('listAgentScheduleTargets'), requestId: IdSchema, ok: z.literal(true), targets: z.array(AgentScheduleTargetOptionSchema).max(50) }),
     z.strictObject({ type: z.literal('previewAgentScheduleNewMessages'), requestId: IdSchema, ok: z.literal(true), preview: AgentSchedulePreviewNewMessagesOutputSchema }),

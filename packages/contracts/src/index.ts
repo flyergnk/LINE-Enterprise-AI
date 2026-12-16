@@ -9,6 +9,7 @@ export * from './agent-schedule.js';
 export * from './agent-execution-policy.js';
 export * from './agent-persona.js';
 export * from './agent-account-sources.js';
+export * from './agent-models.js';
 export * from './agent-status-icons.js';
 export * from './agent-status-rotation.js';
 export * from './download-bridge-intervals.js';

@@ -87,9 +87,11 @@ internal static partial class LineUia {
     "uia_line_not_running",         // 找不到 LINE 程序
     "uia_line_version_unreadable",  // 讀不到 LINE.exe 的檔案版本
     "uia_line_version_ambiguous",   // 多個 LINE 程序的版本不同（回應帶 versions）
-    "uia_version_unsupported",      // 版本不在白名單（回應帶 version、supportedVersions）
     "uia_main_window_not_found",    // 找不到主視窗（例如縮到系統匣）
     "uia_main_window_ambiguous",    // 同時有多個主視窗
+    "uia_main_window_restore_unavailable", // show_main：LINE 程序的映像路徑讀不到或不一致，或該檔案版本不等於白名單版本，或啟動失敗；沒有啟動
+    "uia_main_window_restore_timeout",     // show_main：啟動後 15 秒內沒有出現主視窗
+    "uia_main_window_restore_new_process", // show_main：出現的主視窗屬於啟動前不存在的程序
     "uia_structure_mismatch",       // 白名單檢查點失敗（回應帶 failed、checkpoints）
     "uia_chat_tab_not_active",      // 不在「聊天」分頁（主視窗沒有 MainChatPanel）
     "uia_filter_not_found",         // 找不到聊天清單篩選「全部」鈕，或不只一個（回應帶 matched）
@@ -621,11 +623,69 @@ internal static partial class LineUia {
 
   // ---------------- 純函式（--pure 模式與 UIA 指令共用） ----------------
 
-  /// <summary>版本白名單判斷：版本不在白名單就丟 uia_version_unsupported，並帶版本資訊。</summary>
-  internal static Profile RequireProfile(Whitelist list, string version) {
+  // 最近一次挑選的設定版本與是否已量測；Handle 每個請求開頭清掉，回應帶 version 時加上 profileVersion、measured。
+  [ThreadStatic] static string selectedProfileVersion;
+  [ThreadStatic] static bool selectedMeasured;
+
+  /// <summary>
+  /// 版本只用來挑選設定：完全相同 → 該版（measured=true）；否則比它舊的已量測版本中最新的一版，沒有更舊的就用最舊的一版（measured=false）。
+  /// 版本以四段數字逐段比較；讀不到四段數字時用最舊的一版。不因版本拒絕。
+  /// </summary>
+  internal static Profile SelectProfile(Whitelist list, string version, out bool measured) {
     Profile p;
-    if (version != null && list.Versions.TryGetValue(version, out p)) return p;
-    throw new UiaFailure("uia_version_unsupported").With("version", version).With("supportedVersions", new List<string>(list.Versions.Keys));
+    if (version != null && list.Versions.TryGetValue(version, out p)) {
+      measured = true;
+      selectedProfileVersion = p.Version;
+      selectedMeasured = true;
+      return p;
+    }
+    long[] target = ParseVersionParts(version);
+    Profile lower = null, oldest = null;
+    long[] lowerParts = null, oldestParts = null;
+    foreach (Profile candidate in list.Versions.Values) {
+      long[] parts = ParseVersionParts(candidate.Version);
+      if (parts == null) continue;
+      if (oldest == null || CompareVersionParts(parts, oldestParts) < 0) { oldest = candidate; oldestParts = parts; }
+      if (target != null && CompareVersionParts(parts, target) < 0 && (lower == null || CompareVersionParts(parts, lowerParts) > 0)) {
+        lower = candidate;
+        lowerParts = parts;
+      }
+    }
+    Profile chosen = lower ?? oldest;
+    if (chosen == null) throw new UiaFailure("uia_whitelist_invalid");
+    measured = false;
+    selectedProfileVersion = chosen.Version;
+    selectedMeasured = false;
+    return chosen;
+  }
+
+  internal static Profile RequireProfile(Whitelist list, string version) {
+    bool measured;
+    return SelectProfile(list, version, out measured);
+  }
+
+  static long[] ParseVersionParts(string version) {
+    if (version == null) return null;
+    string[] pieces = version.Split('.');
+    if (pieces.Length != 4) return null;
+    var parts = new long[4];
+    for (int i = 0; i < 4; i++) {
+      if (!long.TryParse(pieces[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out parts[i])) return null;
+    }
+    return parts;
+  }
+
+  static int CompareVersionParts(long[] a, long[] b) {
+    for (int i = 0; i < 4; i++) {
+      if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
+  }
+
+  static void StampProfile(Dictionary<string, object> r) {
+    if (selectedProfileVersion == null || !r.ContainsKey("version")) return;
+    r["profileVersion"] = selectedProfileVersion;
+    r["measured"] = selectedMeasured;
   }
 
   // ---------------- 請求與回應 ----------------
@@ -662,6 +722,8 @@ internal static partial class LineUia {
 
   internal static Dictionary<string, object> Handle(string line, bool pure, Whitelist whitelist, string whitelistError) {
     object id = null;
+    selectedProfileVersion = null;
+    selectedMeasured = false;
     try {
       if (line.Length > MaxRequestChars) throw new UiaFailure("uia_request_invalid");
       Dictionary<string, object> request;
@@ -679,10 +741,12 @@ internal static partial class LineUia {
       Dictionary<string, object> result = pure
         ? RunPure(command, request, whitelist, whitelistError)
         : RunLine(command, request, whitelist, whitelistError);
+      StampProfile(result);
       return WithId(result, id);
     } catch (UiaFailure f) {
       Dictionary<string, object> r = Fail(f.Code);
       foreach (KeyValuePair<string, object> e in f.Extra) r[e.Key] = e.Value;
+      StampProfile(r);
       return WithId(r, id);
     } catch (ElementNotAvailableException) {
       return WithId(Fail("uia_element_unavailable"), id);
@@ -891,7 +955,6 @@ internal static partial class LineUia {
     RequireProfile(whitelist, version);
     Dictionary<string, object> ok = Ok();
     ok["version"] = version;
-    ok["supported"] = true;
     return ok;
   }
 
@@ -900,7 +963,7 @@ internal static partial class LineUia {
         && command != "current_title" && command != "read_messages"
         && command != "check_state" && command != "set_text" && command != "send_enter" && command != "check_result"
         && command != "paste_image" && command != "send_file" && command != "restore_foreground" && command != "foreground"
-        && command != "line_windows" && command != "call_state" && command != "call_action" && command != "delete_message") throw new UiaFailure("uia_command_unknown");
+        && command != "line_windows" && command != "show_main" && command != "call_state" && command != "call_action" && command != "delete_message") throw new UiaFailure("uia_command_unknown");
     string callAction = null;
     if (command == "call_action") {
       callAction = RequireString(request, "action", 20);
@@ -1028,10 +1091,22 @@ internal static partial class LineUia {
     if (command == "restore_foreground") return RestoreForeground(line, prevForeground);
     // 送出中的光暈（0.1.36）：LINE 可見頂層視窗的螢幕矩形，只讀，不碰 LINE。
     if (command == "line_windows") return LineWindows(line);
+    if (command == "show_main") {
+      try {
+        Profile showProfile = RequireProfile(whitelist, line.Version);
+        return ShowMain(whitelist, showProfile, line);
+      } catch (UiaFailure f) {
+        if (!f.Extra.ContainsKey("version")) f.Extra["version"] = line.Version;
+        throw;
+      } catch (ElementNotAvailableException) {
+        throw new UiaFailure("uia_element_unavailable").With("version", line.Version);
+      }
+    }
     if (command == "call_state" || command == "call_action") {
       try {
-        Profile callProfile = RequireProfile(whitelist, line.Version);
-        return command == "call_state" ? CallState(callProfile, line) : CallAction(callProfile, line, callAction);
+        bool callMeasured;
+        Profile callProfile = SelectProfile(whitelist, line.Version, out callMeasured);
+        return command == "call_state" ? CallState(callProfile, line) : CallAction(callProfile, line, callAction, callMeasured);
       } catch (UiaFailure f) {
         if (!f.Extra.ContainsKey("version")) f.Extra["version"] = line.Version;
         throw;
@@ -1064,7 +1139,6 @@ internal static partial class LineUia {
       if (command == "version") {
         Dictionary<string, object> r = Ok();
         r["version"] = line.Version;
-        r["supported"] = true;
         r["checkpoints"] = checkpoints;
         return r;
       }
@@ -1355,6 +1429,100 @@ internal static partial class LineUia {
     } finally {
       CloseHandle(handle);
     }
+  }
+
+  // ---------------- 叫出主視窗（show_main） ----------------
+
+  const int ShowMainTimeoutMs = 15000;
+  const int ShowMainPollMs = 250;
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct StartupInfoW {
+    public int cb;
+    public string lpReserved, lpDesktop, lpTitle;
+    public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+    public short wShowWindow, cbReserved2;
+    public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct ProcessInformationW { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool CreateProcessW(string applicationName, StringBuilder commandLine, IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles,
+    uint creationFlags, IntPtr environment, string currentDirectory, ref StartupInfoW startupInfo, out ProcessInformationW processInformation);
+
+  static string ImagePathOf(int processId) {
+    IntPtr handle = OpenProcess(ProcessQueryLimitedInformation, false, processId);
+    if (handle == IntPtr.Zero) return null;
+    try {
+      var buffer = new StringBuilder(1024);
+      int size = buffer.Capacity;
+      if (!QueryFullProcessImageNameW(handle, 0, buffer, ref size)) return null;
+      return buffer.ToString(0, size);
+    } finally {
+      CloseHandle(handle);
+    }
+  }
+
+  static string FileVersionOfPath(string path) {
+    try {
+      FileVersionInfo info = FileVersionInfo.GetVersionInfo(path);
+      if (info.FileMajorPart == 0 && info.FileMinorPart == 0 && info.FileBuildPart == 0 && info.FilePrivatePart == 0) return null;
+      return String.Format("{0}.{1}.{2}.{3}", info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);
+    } catch (Exception) {
+      return null;
+    }
+  }
+
+  // 主視窗被關閉時（LINE 只剩系統匣圖示），以執行中 LINE 程序自己的映像檔、無引數再執行一次，讓既有程序重建主視窗。不結束任何程序，不回傳路徑。
+  static Dictionary<string, object> ShowMain(Whitelist whitelist, Profile profile, LineProcess line) {
+    List<AutomationElement> mains = TopWindows(line, profile.MainWindowClass);
+    if (mains.Count > 1) throw new UiaFailure("uia_main_window_ambiguous");
+    if (mains.Count == 1) {
+      Dictionary<string, object> present = Ok();
+      present["shown"] = false;
+      return present;
+    }
+    string imagePath = null;
+    foreach (int pid in line.ProcessIds) {
+      string p = ImagePathOf(pid);
+      if (p == null || (imagePath != null && !String.Equals(imagePath, p, StringComparison.OrdinalIgnoreCase))) {
+        throw new UiaFailure("uia_main_window_restore_unavailable");
+      }
+      imagePath = p;
+    }
+    if (imagePath == null || FileVersionOfPath(imagePath) != line.Version) throw new UiaFailure("uia_main_window_restore_unavailable");
+    var before = new HashSet<int>(line.ProcessIds);
+    var watch = Stopwatch.StartNew();
+    // CreateProcessW with bInheritHandles = false: the started LINE.exe must not inherit the stdin/stdout pipes of this process.
+    var startInfo = new StartupInfoW();
+    startInfo.cb = Marshal.SizeOf(typeof(StartupInfoW));
+    ProcessInformationW created;
+    var commandLine = new StringBuilder("\"" + imagePath + "\"");
+    if (!CreateProcessW(imagePath, commandLine, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, Path.GetDirectoryName(imagePath), ref startInfo, out created)) {
+      throw new UiaFailure("uia_main_window_restore_unavailable").With("cause", Marshal.GetLastWin32Error().ToString());
+    }
+    CloseHandle(created.hProcess);
+    CloseHandle(created.hThread);
+    while (watch.ElapsedMilliseconds < ShowMainTimeoutMs) {
+      Thread.Sleep(ShowMainPollMs);
+      AutomationElementCollection found = AutomationElement.RootElement.FindAll(TreeScope.Children,
+        new PropertyCondition(AutomationElement.ClassNameProperty, profile.MainWindowClass));
+      foreach (AutomationElement e in found) {
+        int pid;
+        try { pid = e.Current.ProcessId; } catch (ElementNotAvailableException) { continue; }
+        if (before.Contains(pid)) {
+          Dictionary<string, object> shown = Ok();
+          shown["shown"] = true;
+          shown["ms"] = (int)watch.ElapsedMilliseconds;
+          return shown;
+        }
+        bool isLine = false;
+        try { using (Process owner = Process.GetProcessById(pid)) { isLine = String.Equals(owner.ProcessName, whitelist.ProcessName, StringComparison.OrdinalIgnoreCase); } }
+        catch (Exception) { }
+        if (isLine) throw new UiaFailure("uia_main_window_restore_new_process");
+      }
+    }
+    throw new UiaFailure("uia_main_window_restore_timeout");
   }
 
   // ---------------- UIA 樹快照 ----------------

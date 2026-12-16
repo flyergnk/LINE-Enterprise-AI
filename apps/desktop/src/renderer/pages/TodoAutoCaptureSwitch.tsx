@@ -23,8 +23,8 @@ export function TodoAutoCaptureSwitch({ api, variant = 'row' }: { api: DesktopAp
   if (variant === 'inline') return <div className="todo-auto-capture-inline">
     <label><input type="checkbox" role="switch" checked={value} disabled={busy} onChange={(event) => void change(event.target.checked)} />{desktopText('settingsTodoAutoCapture')}</label>
   </div>;
-  return <div className="system-location-row"><span id="todo-auto-capture-label">{desktopText('settingsTodoAutoCapture')}</span><div className="system-location-field">
-    <input type="checkbox" role="switch" aria-labelledby="todo-auto-capture-label" aria-describedby="todo-auto-capture-help" checked={value} disabled={busy} onChange={(event) => void change(event.target.checked)} />
+  return <div className="system-location-row system-check-row">
+    <label className="system-check-label"><input type="checkbox" role="switch" aria-describedby="todo-auto-capture-help" checked={value} disabled={busy} onChange={(event) => void change(event.target.checked)} /><span id="todo-auto-capture-label">{desktopText('settingsTodoAutoCapture')}</span></label>
     <span id="todo-auto-capture-help" className="muted">{desktopText('settingsTodoAutoCaptureHelp')}</span>
-  </div></div>;
+  </div>;
 }

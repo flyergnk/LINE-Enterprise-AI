@@ -24,6 +24,7 @@ export const OFFICIAL_LINE_FIND_CHAT_TOOL_DEFINITION = {
     '(the call was cancelled while it waited for an earlier call), `environment_check_*` (the official LINE client is not ready) and `chat_window_*` (the chat was not found or not confirmed). ' +
     'For `chat_window_same_name_open`: another chat with the same name is open in LINE. Ask the user to switch LINE to a different chat and try again. ' +
     'For any other `chat_window_*` code: tell the user. ' +
+    'For `environment_check_main_window_not_found`: the LINE main window is closed and the app could not open it again. Tell the user: LINE 主視窗已關閉，請點系統匣的 LINE 圖示打開主視窗. ' +
     'A caller without permission gets the JSON-RPC error `SCOPE_DENIED`. ' +
     'The tool changes what the official LINE client shows. Only one call runs at a time, so a call waits for the earlier calls and can take some minutes. Use a long client timeout.',
   inputSchema: {
@@ -59,6 +60,8 @@ export const OFFICIAL_LINE_SEND_TOOL_DEFINITION = {
     'Do not send an `unknown` item again before the user has checked the chat. After a `failed` or `unknown` item, all later items are `skipped` with `official_line_send_queue_skipped`. ' +
     'An item that has an error of its own while it runs is `unknown` with `official_line_send_item_error`; an item that stops before it starts because the call was cancelled is `official_line_cancelled`. ' +
     'Items go out in order with a gap of 1 to 5 seconds. Only one send runs at a time, so a call can wait for earlier calls. ' +
+    'An item that this tool sends is marked `officialLineSent` in the rows of `query_target_messages` and `query_target_messages_by_time`. Such a message is not a new message: it starts no schedule, rule, to-do or Agent job. ' +
+    'An item that cannot get its mark is `failed` with `official_line_send_expectation_failed`; nothing is sent. ' +
     'No item starts after 1380 seconds since the call began: such an item is `skipped` with `official_line_call_deadline`. ' +
     'Text that waits unsent in the input box of the chat makes the item `failed` with `state_check_draft_present` (the lower steps can give `send_action_draft_present`, `clipboard_draft_present` or `file_dialog_draft_present`); nothing is sent and the draft stays. ' +
     'When other chats have the same name, one call sends one item. The later items are `skipped` with `official_line_same_name_single_item`. Call again for them. ' +

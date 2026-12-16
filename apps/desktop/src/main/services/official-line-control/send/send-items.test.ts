@@ -72,7 +72,7 @@ function setup(options: Options = {}) {
       return check.ok ? { ...check, path, sizeBytes: 1 } : { ok: false, code: check.code } as ReturnType<SendItemsDeps['inspectFile']>;
     },
     recheck: createSendRecheck(store, {}),
-    environment: { check: async () => ({ ok: true as const, version: '9.9.9', supported: true as const, checkpoints: [] }) },
+    environment: { check: async () => ({ ok: true as const, version: '9.9.9', profileVersion: '9.9.9', measured: true, checkpoints: [] }) },
     finder: { find: async () => (options.window ?? { ok: true, contentVerified: false }) as never },
     stateChecker: { check: async () => ({ ok: true, window: 'main', inputFocused: true, lineVersion: null }) as never },
     sendAction: {

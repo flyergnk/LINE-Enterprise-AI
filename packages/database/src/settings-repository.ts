@@ -1,10 +1,11 @@
 import { LOCAL_AGENT_ROOM_CHAT_ID, AGENT_PERSONA_MAX_LENGTH, AgentLivelinessSchema, AgentResidentLimitsSchema, DEFAULT_AGENT_RESIDENT_LIMITS, type AgentResidentLimits, type AgentLiveliness, AGENT_STATUS_ROTATION_INTERVAL_SECONDS_MAX,AGENT_STATUS_ROTATION_INTERVAL_SECONDS_MIN, AgentStatusIconsSchema, DEFAULT_AGENT_STATUS_ICONS, type AgentProvider,type AgentStatusIcons, type ConversationKey, DEFAULT_DOWNLOAD_BRIDGE_INTERVALS, DownloadBridgeIntervalsSchema, type DownloadBridgeIntervals } from '@line-agent/contracts';
+import { EMPTY_PROVIDER_DEFAULT_MODELS, PROVIDER_DEFAULT_MODELS_SETTING_KEY, ProviderDefaultModelsSchema, type ClaudeModelAlias, type ProviderDefaultModels } from '@line-agent/contracts';
 import type { Pool } from 'pg';
 import { currentRoleAccountSql } from './account-ref.js';
 import { resolveThreadParentChatId } from './agent-permissions.js';
 
-/** The Claude model aliases a chat may select with /model. */
-export type ClaudeModelAlias = 'haiku' | 'sonnet' | 'opus';
+/** The Claude model aliases a chat may select with /model (the shared list of the contracts). */
+export type { ClaudeModelAlias };
 
 /** App setting keys of the resident Claude runtime (CliTalkAgent config.rs). Read once at startup; there is no UI. */
 export const AGENT_RUNTIME_SETTING_KEYS = ['agent_turn_timeout_seconds', 'agent_turn_stall_seconds', 'agent_idle_timeout_seconds',
@@ -117,6 +118,8 @@ export const OFFICIAL_LINE_CALL_VOICE_OPENAI_MODEL_KEY = 'official_line_call_voi
 export const OFFICIAL_LINE_CALL_VOICE_LOCAL_MODEL_KEY = 'official_line_call_voice_local_model';
 export const OFFICIAL_LINE_CALL_VOICE_TTS_VOICE_KEY = 'official_line_call_voice_tts_voice';
 export const OFFICIAL_LINE_CALL_VOICE_WHISPER_BACKEND_KEY = 'official_line_call_voice_whisper_backend';
+/** Claude model alias of the call Agent turns (local voice route). Value: a JSON string from CLAUDE_MODEL_ALIASES. A missing or invalid row means `haiku`. Read and written by OfficialLineCallRepository only. */
+export const CALL_AGENT_MODEL_KEY = 'call_agent_model';
 /** Switch of the Agent account call (docs/architecture/agent-line-call.md). Value: a JSON boolean. A missing row means off; any stored value other than true means off. Read and written by OfficialLineCallRepository only. */
 export const AGENT_LINE_CALL_ENABLED_KEY = 'agent_line_call_enabled';
 /** Greeting of the Agent account call (docs/architecture/agent-line-call.md). Value: a JSON string of at most 200 characters. A missing row means the default text; an empty string means no greeting. Read and written by OfficialLineCallRepository only. */
@@ -202,6 +205,22 @@ export class SettingsRepository {
       'INSERT INTO app_settings (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()',
       [AGENT_RESIDENT_LIMITS_KEY, JSON.stringify(parsed)],
     );
+  }
+
+  /** The default model of each provider (app setting `provider_default_models`). A missing or invalid row means no default model. */
+  async getProviderDefaultModels(): Promise<ProviderDefaultModels> {
+    const result = await this.pool.query<{ value: unknown }>('SELECT value FROM app_settings WHERE key = $1', [PROVIDER_DEFAULT_MODELS_SETTING_KEY]);
+    const parsed = ProviderDefaultModelsSchema.safeParse(result.rows[0]?.value);
+    return parsed.success ? parsed.data : EMPTY_PROVIDER_DEFAULT_MODELS;
+  }
+
+  async setProviderDefaultModels(models: ProviderDefaultModels): Promise<ProviderDefaultModels> {
+    const parsed = ProviderDefaultModelsSchema.parse(models);
+    await this.pool.query(
+      'INSERT INTO app_settings (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()',
+      [PROVIDER_DEFAULT_MODELS_SETTING_KEY, JSON.stringify(parsed)],
+    );
+    return parsed;
   }
 
   /** The single persisted official-LINE build trust document (validated by the desktop main process). */

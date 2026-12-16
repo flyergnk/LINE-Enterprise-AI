@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {mkdir,readdir,readFile,realpath,rename,rm,stat,writeFile} from 'node:fs/promises';
 import {dirname,extname,join,win32} from 'node:path';
-import type {AgentEvent,AgentRunRequest,AgentToolPolicy} from '@line-agent/contracts';
+import {isValidProviderModelId,type AgentEvent,type AgentRunRequest,type AgentToolPolicy} from '@line-agent/contracts';
 import {AcpClient,AcpError} from './acp/index.js';
 import type {AcpAgentInfo,AcpHttpMcpServer,AcpOpenSessionOptions,AcpPermissionRequest,AcpPromptOptions,AcpPromptResult,AcpSessionUpdate,AcpStartOptions} from './acp/index.js';
 import type {ResolvedExecutable} from './executable-resolver.js';
@@ -330,6 +330,8 @@ export interface AgyAcpClient {
   start(options:AcpStartOptions):Promise<void>;
   initialize():Promise<AcpAgentInfo>;
   openSession(options:AcpOpenSessionOptions):Promise<{sessionId:string;loaded:boolean}>;
+  /** Sets the model of the open session (ACP `session/set_model`). Called only when the request names a model. */
+  setModel?(modelId:string):Promise<void>;
   prompt(options:AcpPromptOptions):Promise<AcpPromptResult>;
   cancel():void;
   close():Promise<void>;
@@ -530,8 +532,14 @@ export class AgyRun {
         await client.start({command:executable.file,args:[...executable.prefixArgs,...agyArguments(geminiDir)],cwd,
           ...(this.input.parentEnv?{parentEnv:this.input.parentEnv}:{}),onExit:()=>this.exitedResolve()});
         await client.initialize();
-        return client.openSession({cwd,mcpServers,meta:agySessionMeta(systemPrompt),
+        const session=await client.openSession({cwd,mcpServers,meta:agySessionMeta(systemPrompt),
           ...(request.resumeSessionId?{resumeSessionId:request.resumeSessionId}:{})});
+        // The model of the job is set on the session. A rejection by AGY ends the job with the real ACP error.
+        if(request.model!==undefined) {
+          if(client.setModel===undefined) throw new AcpError('ACP_PROTOCOL_ERROR','The ACP client cannot set a model');
+          await client.setModel(request.model);
+        }
+        return session;
       })(),startTimeoutMs);
       if(this.cancelled) {terminal={type:'cancelled'};break run;}
       if(request.resumeSessionId!==undefined&&!opened.loaded) {
@@ -613,6 +621,30 @@ export async function readImages(paths:readonly string[]):Promise<Array<{data:st
 export const AGY_USAGE_ARGUMENTS:readonly string[]=['usage','--json'];
 export const AGY_USAGE_TIMEOUT_MS=15_000;
 export const AGY_USAGE_MAX_BYTES=256_000;
+
+// ---- model list ----
+
+/** Arguments of the model list query: `agy models` prints one `<id>\t<name>` line for each model. */
+export const AGY_MODELS_ARGUMENTS:readonly string[]=['models'];
+export const AGY_MODELS_TIMEOUT_MS=30_000;
+export const AGY_MODELS_MAX_BYTES=256_000;
+
+/**
+ * The models in the output of `agy models`. A line is `<id><TAB><name>`; a line with no tab (for example `Fetching available models...`)
+ * is ignored, and so is a line whose id is not a valid model ID. Undefined when no line gives a model.
+ */
+export function parseAgyModelsOutput(output:string):Array<{id:string;name:string}>|undefined {
+  const models:Array<{id:string;name:string}>=[];
+  for(const line of output.split(/\r?\n/)) {
+    const tab=line.indexOf('\t');
+    if(tab<0) continue;
+    const id=line.slice(0,tab).trim();
+    const name=line.slice(tab+1).trim();
+    if(!isValidProviderModelId(id)) continue;
+    models.push({id,name:name===''?id:name});
+  }
+  return models.length>0?models:undefined;
+}
 
 /**
  * The JSON value in the output of `agy usage --json`. The parse is linear: first the whole trimmed output, then the first line that starts

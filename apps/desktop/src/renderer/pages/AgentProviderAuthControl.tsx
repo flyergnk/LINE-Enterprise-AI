@@ -3,6 +3,7 @@ import React, {useState} from 'react';
 import type {ProviderStatus} from '@line-agent/contracts';
 import type {DesktopApi} from '../../preload/api.js';
 import { providerLabel } from '../providerLabel.js';
+import { ProviderModelSelect } from './ProviderModelSelect.js';
 
 export function AgentProviderAuthControl({api,providerStatus,onStatus}: {
   api:DesktopApi;
@@ -13,7 +14,8 @@ export function AgentProviderAuthControl({api,providerStatus,onStatus}: {
   const safeErrorText = useSafeErrorText();
   const [busy,setBusy]=useState(false);
   // AGY has one Google login that the app does not manage: show a hint, no login or logout button.
-  if(providerStatus.provider==='agy') return <p className="hint">{desktopText('agyLoginInTerminal')}</p>;
+  // The model select sits in the description row of the AGY card (AGY has no recheck button).
+  if(providerStatus.provider==='agy') return <><p className="hint">{desktopText('agyLoginInTerminal')}</p><div><ProviderModelSelect api={api} provider="agy" onStatus={onStatus} /></div></>;
   const provider:'codex'|'claude'=providerStatus.provider;
   const providerName=providerLabel(provider);
   if(providerStatus.status==='not_installed') return null;

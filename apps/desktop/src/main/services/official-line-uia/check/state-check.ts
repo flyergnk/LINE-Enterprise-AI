@@ -8,7 +8,7 @@ import { uiaCauseOf, type UiaClient, type UiaResponse } from '../uia-client.js';
  * - `state_check_draft_present`：輸入框已有文字（草稿），不送出、不動草稿（cause：uia_state_draft_present）。
  * - `state_check_not_chat_tab`：聊天室在主視窗，但主視窗不在「聊天」分頁（cause：uia_state_not_chat_tab）。
  * - `state_check_chat_not_found`：沒有剛好一個標題相符的已開聊天室（cause：例如 uia_state_chat_not_found、uia_open_title_ambiguous）。
- * - `state_check_failed`：其他失敗（cause：例如 uia_state_input_not_found、uia_version_unsupported、uia_client_timeout）。
+ * - `state_check_failed`：其他失敗（cause：例如 uia_state_input_not_found、uia_client_timeout）。
  * - `state_check_bad_response`：LineUia 的成功回應缺少必要欄位。
  */
 export const STATE_CHECK_ERROR_CODES = ['state_check_draft_present', 'state_check_not_chat_tab', 'state_check_chat_not_found',

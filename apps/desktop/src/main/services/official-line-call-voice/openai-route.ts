@@ -2,7 +2,9 @@
 // No audio, no text and no key is logged here.
 import type { MediaClient, PlaybackSession } from '../official-line-call/index.js';
 import { OpenAiRealtimeSession, type RealtimeModel } from './openai-realtime.js';
-import type { OpenPlayback, VoiceRouteEvents, VoiceRouteHandle } from './route-types.js';
+import type { CallJobProvider } from './call-agent.js';
+import { openOpenAiTools, type OpenToolsInput } from './openai-tools.js';
+import { NORMAL_END_CODES, type OpenPlayback, type VoiceRouteEvents, type VoiceRouteHandle } from './route-types.js';
 import type { AudioSink } from './voice-types.js';
 
 const OPENAI_SAMPLE_RATE = 24000;
@@ -65,13 +67,27 @@ export interface OpenAiRouteOptions {
   /** The Agent account greeting. Absent or empty: no greeting. */
   greeting?: string;
   events: VoiceRouteEvents;
+  /** The call job provider of an Agent account call. Absent (the official LINE call): `hang_up` only. */
+  job?: CallJobProvider;
+  /** The identity of the Agent account call. Absent: no call job. */
+  identity?: { accountId: string; chatId: string; callId: string };
+  /** Test hook for the MCP client. */
+  toolsFetch?: OpenToolsInput['fetchImpl'];
 }
 
 export function startOpenAiRoute(options: OpenAiRouteOptions): VoiceRouteHandle {
   let ended = false;
+  let failure: string | null = null;
+  // The call job and the tools open at the same time as the socket connects. `opened` never rejects.
+  const opened = openOpenAiTools({ job: options.job, identity: options.identity ?? null, ...(options.toolsFetch ? { fetchImpl: options.toolsFetch } : {}) });
   const finish = (code: string): void => {
     if (ended) return;
     ended = true;
+    // The call job ends one time: `ok` for a normal end, else the real code of the first failure.
+    if (!NORMAL_END_CODES.includes(code)) failure ??= code;
+    // The abort stops the lists and the tool calls that run now. The job ends when it is open (at once when the lists are aborted).
+    opened.abort();
+    void opened.plan.then((plan) => plan?.finish(failure === null ? { ok: true } : { ok: false, code: failure })).catch(() => undefined);
     options.events.end(code);
   };
   const sink = createPlaybackSink(options.media, options.outputDevice, OPENAI_SAMPLE_RATE, { onError: (code) => session.stop(code) }, options.openPlayback);
@@ -81,6 +97,7 @@ export function startOpenAiRoute(options: OpenAiRouteOptions): VoiceRouteHandle 
     voice: 'marin',
     instructions: { persona: options.persona, language: 'zh-TW' },
     sink,
+    ...(options.job && options.identity ? { toolsReady: opened.ready, toolsCollect: opened.collect } : {}),
     ...(options.greeting ? { greeting: options.greeting } : {}),
     events: {
       onHangUpRequest: () => { if (!ended) options.events.hangUp(); },
@@ -95,5 +112,6 @@ export function startOpenAiRoute(options: OpenAiRouteOptions): VoiceRouteHandle 
     sampleRate: OPENAI_SAMPLE_RATE,
     pushAudio: (pcm) => session.pushAudio(pcm),
     stop: async () => { session.stop('voice_stopped'); sink.close(); },
+    noteFailure: (code) => { failure ??= code; },
   };
 }

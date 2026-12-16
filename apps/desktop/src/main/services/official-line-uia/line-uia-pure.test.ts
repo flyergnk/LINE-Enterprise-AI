@@ -136,20 +136,20 @@ afterAll(() => {
 });
 
 describe('version whitelist decision', () => {
-  it('accepts the measured LINE version listed in the real whitelist', () => {
+  it('selects the exact profile of the measured LINE version listed in the real whitelist', () => {
     expect(pure([CHECK_MEASURED_VERSION])).toEqual(CHECK_MEASURED_SUPPORTED);
   });
 
-  it('refuses an unknown version and returns the version information', () => {
+  it('selects the newest measured profile that is lower for a newer version (measured false)', () => {
     expectPure(UNKNOWN_VERSION_CASE);
   });
 
-  it('refuses the measured version when the whitelist does not list it', () => {
+  it('selects the oldest profile when no measured version is lower (measured false)', () => {
     expect(pure([CHECK_MEASURED_VERSION], OTHER_VERSION_WHITELIST)).toEqual(OTHER_WHITELIST_EXPECTED);
   });
 
-  it('parsing and title matching also refuse an unknown version', () => {
-    expectPureCodes(UNKNOWN_VERSION_PARSE_CASE);
+  it('parsing and title matching also work with an unmeasured version', () => {
+    expect(pure(UNKNOWN_VERSION_PARSE_CASE.requests).map((r) => r.ok)).toEqual(UNKNOWN_VERSION_PARSE_CASE.expected);
   });
 
   it('reports an unreadable or invalid whitelist with its code', () => {

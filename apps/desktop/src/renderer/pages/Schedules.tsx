@@ -6,6 +6,7 @@ import { scheduleTextFor, type ScheduleCopyKey } from '../../desktop-schedule-co
 import { shortWall, wallDisplay, type ScheduleAccountRoles } from '../scheduleForm.js';
 import { describeLlmRules } from '../scheduleRules.js';
 import { ScheduleForm, type ScheduleFormResult } from './ScheduleForm.js';
+import { providerLabel } from '../providerLabel.js';
 
 const OUTCOME_KEYS: Record<AgentScheduleRunOutcome, ScheduleCopyKey> = {
   submitting: 'outcomeSubmitting', submitted: 'outcomeSubmitted', missed: 'outcomeMissed', skipped_overlap: 'outcomeSkippedOverlap', failed: 'outcomeFailed',
@@ -22,6 +23,8 @@ const AGENT_ERROR_KEYS: Record<string, ScheduleCopyKey> = {
   send_target_invalid: 'agentErrTargetInvalid', send_target_check_failed: 'agentErrTargetCheck', agent_unavailable: 'agentErrUnavailable', agent_submit_failed: 'agentErrSubmit',
   agent_queue_full: 'agentErrQueueFull', stale_after_restart: 'agentErrStale', authority_changed: 'agentErrAuthority', forwarding_cancelled: 'agentErrCancelled',
 };
+type ScheduleTab = 'active' | 'ended';
+const TAB_ORDER: readonly ScheduleTab[] = ['active', 'ended'];
 const RELOAD_DEBOUNCE_MS = 150;
 const RUNS_LIMIT = 5;
 
@@ -95,7 +98,12 @@ export function Schedules({ api, defaultProvider, providers, accounts, headingRe
   const trigger = useRef<HTMLElement | null>(null);
   const deleteCancel = useRef<HTMLButtonElement>(null);
   const bulkCancel = useRef<HTMLButtonElement>(null);
-  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [tab, setTab] = useState<ScheduleTab>('active');
+  const [reorderBusy, setReorderBusy] = useState(false);
+  const reorderBusyRef = useRef(false);
+  const [reorderError, setReorderError] = useState('');
+  const [dragId, setDragId] = useState<string | null>(null);
+  const runNowCancel = useRef<HTMLButtonElement>(null);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkCount, setBulkCount] = useState(0);
@@ -143,6 +151,7 @@ export function Schedules({ api, defaultProvider, providers, accounts, headingRe
 
   useEffect(() => { if (deleting) deleteCancel.current?.focus(); }, [deleting]);
   useEffect(() => { if (bulkDeleting) bulkCancel.current?.focus(); }, [bulkDeleting]);
+  useEffect(() => { if (runningNow) runNowCancel.current?.focus(); }, [runningNow]);
   const replyClose = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (replyView) replyClose.current?.focus(); }, [replyView]);
 
@@ -203,6 +212,56 @@ export function Schedules({ api, defaultProvider, providers, accounts, headingRe
     finally { setRunNowBusy((current) => { const next = new Set(current); next.delete(target.scheduleId); return next; }); }
   }
 
+  /** Shows a new order of the active schedules at once; the ended schedules keep their place after them. */
+  const applyOrder = (ids: readonly string[]) => {
+    const current = schedulesRef.current;
+    if (!current) return;
+    const byId = new Map(current.map((row) => [row.scheduleId, row]));
+    const next = [...ids.map((id) => byId.get(id)).filter((row): row is AgentSchedule => row !== undefined), ...current.filter(isArchivedSchedule)];
+    schedulesRef.current = next; setSchedules(next);
+  };
+
+  /** Saves the full order of the active tab. The page shows the order first; an error reloads the list and shows the reason. */
+  async function persistOrder(ids: string[]) {
+    if (reorderBusyRef.current || !api.agentScheduleReorder) return;
+    reorderBusyRef.current = true; setReorderBusy(true); setReorderError('');
+    applyOrder(ids);
+    try {
+      const result = await api.agentScheduleReorder(ids);
+      if (result.type === 'error') {
+        setReorderError(result.code === 'SCHEDULE_ORDER_STALE' ? text('errOrderStale') : text('errReorderFailed'));
+        await load();
+      }
+    } catch { setReorderError(text('errReorderFailed')); await load(); }
+    finally { reorderBusyRef.current = false; setReorderBusy(false); }
+  }
+
+  const moveSchedule = (scheduleId: string, toIndex: number) => {
+    const ids = mainRows.map((row) => row.scheduleId);
+    const from = ids.indexOf(scheduleId);
+    if (from < 0 || toIndex < 0 || toIndex >= ids.length || toIndex === from) return;
+    ids.splice(from, 1); ids.splice(toIndex, 0, scheduleId);
+    void persistOrder(ids);
+  };
+  const moveByKey = (scheduleId: string, event: React.KeyboardEvent<HTMLElement>) => {
+    const delta = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
+    if (!delta) return;
+    event.preventDefault(); event.stopPropagation();
+    if (reorderBusyRef.current) return;
+    moveSchedule(scheduleId, mainRows.findIndex((row) => row.scheduleId === scheduleId) + delta);
+    // A moved row can lose focus in the browser; put it back on the handle.
+    window.setTimeout(() => document.getElementById(`schedule-handle-${scheduleId}`)?.focus(), 0);
+  };
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const index = TAB_ORDER.indexOf(tab);
+    const next = event.key === 'ArrowRight' ? TAB_ORDER[Math.min(index + 1, TAB_ORDER.length - 1)]
+      : event.key === 'ArrowLeft' ? TAB_ORDER[Math.max(index - 1, 0)]
+        : event.key === 'Home' ? TAB_ORDER[0] : event.key === 'End' ? TAB_ORDER[TAB_ORDER.length - 1] : null;
+    if (!next) return;
+    event.preventDefault(); setTab(next);
+    document.getElementById(`schedule-tab-${next}`)?.focus();
+  };
+
   const outcomeText = (outcome: AgentScheduleRunOutcome) => text(OUTCOME_KEYS[outcome]);
   const outcomeDot = (outcome: AgentScheduleRunOutcome) => outcome === 'submitted' || outcome === 'sent' || outcome === 'notified' ? 'ready' : outcome === 'failed' || outcome === 'send_failed' ? 'stopped' : '';
 
@@ -250,7 +309,7 @@ export function Schedules({ api, defaultProvider, providers, accounts, headingRe
     </section>;
   };
 
-  const scheduleRow = (schedule: AgentSchedule) => {
+  const scheduleRow = (schedule: AgentSchedule, sortable: boolean) => {
     const runAt = describeRunAt(schedule);
     const delivery = deliveryText(schedule);
     const lastOutcome = schedule.enabled || isArchivedSchedule(schedule) ? schedule.lastOutcome : null;
@@ -258,17 +317,33 @@ export function Schedules({ api, defaultProvider, providers, accounts, headingRe
     const titles = new Map(schedule.targets.map((chat) => [chat.chatId, chat.title]));
     const forwardRule = describeForwardRule(schedule, text);
     const llmWhen = schedule.execution === 'program' && schedule.mayUseLlm ? describeLlmRules(schedule.task, text, { chatTitle: (id) => titles.get(id) }) : '';
-    return <tr key={schedule.scheduleId} className={schedule.enabled ? 'schedule-row-main' : 'schedule-row-main disabled'}
+    const dropOn = () => {
+      const from = dragId;
+      setDragId(null);
+      if (!from || from === schedule.scheduleId || reorderBusyRef.current) return;
+      moveSchedule(from, mainRows.findIndex((row) => row.scheduleId === schedule.scheduleId));
+    };
+    return <tr key={schedule.scheduleId} className={`${schedule.enabled ? 'schedule-row-main' : 'schedule-row-main disabled'}${dragId === schedule.scheduleId ? ' dragging' : ''}`}
+      {...(sortable ? {
+        draggable: !reorderBusy,
+        onDragStart: (event: React.DragEvent<HTMLTableRowElement>) => { if (reorderBusyRef.current) { event.preventDefault(); return; } setDragId(schedule.scheduleId); if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', schedule.scheduleId); } },
+        onDragOver: (event: React.DragEvent<HTMLTableRowElement>) => { if (dragId) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'; } },
+        onDrop: (event: React.DragEvent<HTMLTableRowElement>) => { event.preventDefault(); dropOn(); },
+        onDragEnd: () => setDragId(null),
+      } : {})}
       onClick={(event) => { const button = event.currentTarget.querySelector<HTMLElement>('button.schedule-name-button'); if (button) openEditor(schedule, button); }}>
+      {sortable && <td className="schedule-handle-cell">
+        <button type="button" id={`schedule-handle-${schedule.scheduleId}`} className="schedule-drag-handle" aria-label={text('dragHandle', { arg0: schedule.title })} aria-disabled={reorderBusy || undefined}
+          onClick={(event) => event.stopPropagation()} onKeyDown={(event) => moveByKey(schedule.scheduleId, event)}><span aria-hidden="true">⋮⋮</span></button>
+      </td>}
       <td><div className="schedule-title-line">
         <button type="button" className="schedule-name-button" title={schedule.title} aria-label={text('editSchedule', { arg0: schedule.title })}>{schedule.title}</button>
-        <button type="button" className="schedule-link" disabled={runNowBusy.has(schedule.scheduleId) || schedule.lastOutcome === 'submitting'}
-          onClick={(event) => { event.stopPropagation(); trigger.current = event.currentTarget; setRunNowError(''); setRunningNow(schedule); }}>{text('runNow')}</button>
       </div>
       <div className="schedule-badge-line">
         <span className="badge">{text(TASK_KEYS[schedule.task.type])}</span>
         <span className="badge">{text(EXECUTION_KEYS[schedule.execution])}</span>
         {schedule.execution === 'program' && schedule.mayUseLlm && <span className="badge">{text('llmBadge')}</span>}
+        {schedule.mayUseLlm && schedule.model && <span className="badge">{providerLabel(schedule.provider)} · {schedule.model}</span>}
         {schedule.resident && <span className="badge">{text('tagResident')}</span>}
         {forwardRule.tags.map((tag) => <span key={tag} className="badge">{tag}</span>)}
       </div>
@@ -281,12 +356,13 @@ export function Schedules({ api, defaultProvider, providers, accounts, headingRe
           : <span className="muted">{text('statusWaiting')}</span>}</td>
     </tr>;
   };
-  const scheduleTable = (rows: AgentSchedule[], labelProps: { 'aria-label': string } | { 'aria-labelledby': string }) => <div className="job-table-scroll schedule-table-scroll"><table className="job-table schedule-table" {...labelProps}>
-    <colgroup><col /><col style={{ width: 96 }} /><col style={{ width: 120 }} /><col style={{ width: 96 }} /></colgroup>
+  const scheduleTable = (rows: AgentSchedule[], labelProps: { 'aria-label': string } | { 'aria-labelledby': string }, sortable: boolean) => <div className="job-table-scroll schedule-table-scroll"><table className="job-table schedule-table" {...labelProps}>
+    <colgroup>{sortable && <col style={{ width: 36 }} />}<col /><col style={{ width: 96 }} /><col style={{ width: 120 }} /><col style={{ width: 96 }} /></colgroup>
     <thead><tr>
+      {sortable && <th scope="col"><span className="sr-only">{text('colOrder')}</span></th>}
       <th scope="col">{text('colName')}</th><th scope="col">{text('colTime')}</th><th scope="col">{text('colTarget')}</th><th scope="col">{text('colStatus')}</th>
     </tr></thead>
-    <tbody>{rows.map(scheduleRow)}</tbody>
+    <tbody>{rows.map((row) => scheduleRow(row, sortable))}</tbody>
   </table></div>;
 
   async function confirmBulkDelete() {
@@ -303,7 +379,7 @@ export function Schedules({ api, defaultProvider, providers, accounts, headingRe
     } catch { setBulkError(text('errDeleteFailed')); failed = true; }
     setBulkBusy(false);
     if (failed) window.setTimeout(() => bulkCancel.current?.focus(), 0);
-    else { setBulkDeleting(false); setArchiveOpen(false); window.setTimeout(() => headingRef.current?.focus(), 0); }
+    else { setBulkDeleting(false); window.setTimeout(() => headingRef.current?.focus(), 0); }
     void load();
   }
 
@@ -313,22 +389,34 @@ export function Schedules({ api, defaultProvider, providers, accounts, headingRe
       <button type="button" className="primary" onClick={(event) => openEditor('new', event.currentTarget)}>{text('newSchedule')}</button>
     </header>
     <div role="status" aria-live="polite" className="sr-only">{notice}</div>
+    {schedules !== null && <div className="settings-tabs schedule-tabs" role="tablist" aria-label={text('tabsLabel')} aria-orientation="horizontal" onKeyDown={onTabKeyDown}>
+      <button type="button" role="tab" id="schedule-tab-active" aria-controls="schedule-panel-active" aria-selected={tab === 'active'} tabIndex={tab === 'active' ? 0 : -1}
+        className={tab === 'active' ? 'active' : ''} onClick={() => setTab('active')}>{text('tabActive', { arg0: mainRows.length })}</button>
+      <button type="button" role="tab" id="schedule-tab-ended" aria-controls="schedule-panel-ended" aria-selected={tab === 'ended'} tabIndex={tab === 'ended' ? 0 : -1}
+        className={tab === 'ended' ? 'active' : ''} onClick={() => setTab('ended')}>{text('tabEnded', { arg0: archivedRows.length })}</button>
+    </div>}
     <div className="schedules-scroll">
       {schedules === null && !loadFailed && <p className="empty" role="status">{text('loading')}</p>}
       {loadFailed && <p className="schedule-error" role="alert">{text('loadFailed')} <button type="button" onClick={() => void load()}>{text('retry')}</button></p>}
-      {schedules !== null && schedules.length === 0 && <div className="panel schedule-empty"><h2>{text('emptyTitle')}</h2><p>{text('emptyBody')}</p></div>}
-      {schedules !== null && mainRows.length > 0 && scheduleTable(mainRows, { 'aria-label': text('listLabel') })}
-      {schedules !== null && archivedRows.length > 0 && <section className="schedule-archive" aria-labelledby="schedule-archive-toggle">
-        <div className="schedule-archive-head">
-          <button type="button" id="schedule-archive-toggle" className="schedule-link" aria-expanded={archiveOpen} aria-controls="schedule-archive-table" onClick={() => setArchiveOpen((open) => !open)}>
-            <span aria-hidden="true">{archiveOpen ? '▾' : '▸'} </span>{text('archiveHeading', { arg0: archivedRows.length })}</button>
-          {archiveOpen && <button type="button" className="schedule-danger" onClick={(event) => { trigger.current = event.currentTarget; setBulkError(''); setBulkCount(archivedRows.length); setBulkDeleting(true); }}>{text('archiveDeleteAll')}</button>}
-        </div>
-        <div id="schedule-archive-table" hidden={!archiveOpen}>{archiveOpen && scheduleTable(archivedRows, { 'aria-labelledby': 'schedule-archive-toggle' })}</div>
-      </section>}
+      {schedules !== null && tab === 'active' && <div id="schedule-panel-active" role="tabpanel" aria-labelledby="schedule-tab-active">
+        {reorderError && <p className="schedule-error" role="alert">{reorderError}</p>}
+        {mainRows.length === 0 ? <div className="panel schedule-empty"><h2>{text('emptyTitle')}</h2><p>{text('emptyBody')}</p></div>
+          : scheduleTable(mainRows, { 'aria-label': text('listLabel') }, true)}
+      </div>}
+      {schedules !== null && tab === 'ended' && <div id="schedule-panel-ended" role="tabpanel" aria-labelledby="schedule-tab-ended">
+        {archivedRows.length === 0 ? <p className="empty">{text('emptyEnded')}</p> : <>
+          <div className="schedule-archive-head">
+            <button type="button" className="schedule-danger" onClick={(event) => { trigger.current = event.currentTarget; setBulkError(''); setBulkCount(archivedRows.length); setBulkDeleting(true); }}>{text('archiveDeleteAll')}</button>
+          </div>
+          {scheduleTable(archivedRows, { 'aria-labelledby': 'schedule-tab-ended' }, false)}
+        </>}
+      </div>}
     </div>
     {editing && <ScheduleForm api={api} schedule={editing === 'new' ? null : editing} defaultProvider={defaultProvider} {...(providers ? { providers } : {})} {...(accounts ? { accounts } : {})} onSubmit={save} onClose={closeEditor}
-      {...(editing !== 'new' ? { onDelete: (element: HTMLElement) => { trigger.current = element; setDeleteError(''); setDeleting(editing); }, history: recentRuns(editing) } : {})} />}
+      {...(editing !== 'new' ? { onDelete: (element: HTMLElement) => { trigger.current = element; setDeleteError(''); setDeleting(editing); },
+        onRunNow: (element: HTMLElement) => { trigger.current = element; setRunNowError(''); setRunningNow(editing); },
+        runNowDisabled: runNowBusy.has(editing.scheduleId) || (schedules?.find((row) => row.scheduleId === editing.scheduleId) ?? editing).lastOutcome === 'submitting',
+        history: recentRuns(editing) } : {})} />}
     {replyView && <div className="modal-scrim" onMouseDown={(event) => { if (event.target === event.currentTarget) { setReplyView(null); restoreFocus(); } }}>
       <div className="modal job-preview-dialog" role="dialog" aria-modal="true" aria-labelledby="schedule-reply-title"
         onKeyDown={(event) => { if (event.key === 'Escape') { setReplyView(null); restoreFocus(); } }}>
@@ -353,10 +441,10 @@ export function Schedules({ api, defaultProvider, providers, accounts, headingRe
       <section className="modal" role="alertdialog" aria-modal="true" aria-labelledby="schedule-run-now-title" aria-describedby="schedule-run-now-body"
         onKeyDown={(event) => { if (event.key === 'Escape' && !runNowBusy.size) { setRunningNow(null); restoreFocus(); } }}>
         <h2 id="schedule-run-now-title">{text('runNowTitle')}</h2>
-        <p id="schedule-run-now-body">{text('runNowBody', { arg0: runningNow.title })}</p>
+        <p id="schedule-run-now-body">{text('runNowBody', { arg0: runningNow.title })} {text('runNowHint')}</p>
         <p role="alert" className="schedule-error">{runNowError}</p>
         <div className="modal-actions">
-          <button type="button" onClick={() => { setRunningNow(null); restoreFocus(); }}>{text('cancel')}</button>
+          <button type="button" ref={runNowCancel} onClick={() => { setRunningNow(null); restoreFocus(); }}>{text('cancel')}</button>
           <button type="button" className="primary" disabled={runNowBusy.has(runningNow.scheduleId)} onClick={() => void confirmRunNow()}>{text('runNowConfirm')}</button>
         </div>
       </section>

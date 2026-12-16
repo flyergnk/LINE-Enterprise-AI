@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { AgentAccountSource, AgentAccountSourceUsage, ProviderStatus } from '@line-agent/contracts';
 import type { DesktopApi } from '../../preload/api.js';
 import { useDesktopText, useSafeErrorText } from '../desktop-i18n.js';
+import { ProviderModelSelect } from './ProviderModelSelect.js';
 
 type Provider = AgentAccountSource['provider'];
 
@@ -23,6 +24,8 @@ export function AgentAccountSources({ api, provider, sources, onStatus }: {
   const [usage, setUsage] = useState<Record<string, AgentAccountSourceUsage>>({});
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
+  // The recheck button also reads the model list of the provider again.
+  const [recheckTick, setRecheckTick] = useState(0);
   // A snapshot update replaces the local copy from the last action.
   useEffect(() => { setLive(null); }, [sources]);
 
@@ -105,7 +108,8 @@ export function AgentAccountSources({ api, provider, sources, onStatus }: {
           <button type="button" disabled={busy || !canMove || index === rows.length - 1} onClick={() => void run(item.id, () => api.agentSourceMove(item.id, 'down'))}>{desktopText('acctSrcMoveDown')}</button>
           <button type="button" disabled={busy} onClick={() => void login(item.id)}>{loginId === item.id ? desktopText('acctSrcLoggingIn') : desktopText('acctSrcLogin')}</button>
           {item.status === 'logged_in' && <button type="button" disabled={busy} onClick={() => void run(item.id, () => api.agentSourceLogout(item.id))}>{desktopText('acctSrcLogout')}</button>}
-          <button type="button" disabled={busy} onClick={() => void run(item.id, () => api.agentSourceRefresh(item.id))}>{desktopText('acctSrcRecheck')}</button>
+          {index === 0 && <ProviderModelSelect api={api} provider={provider} refreshSignal={recheckTick} {...(onStatus ? { onStatus } : {})} />}
+          <button type="button" disabled={busy} onClick={() => { setRecheckTick((tick) => tick + 1); void run(item.id, () => api.agentSourceRefresh(item.id)); }}>{desktopText('acctSrcRecheck')}</button>
           <button type="button" disabled={busy} onClick={() => void run(item.id, () => api.agentSourceUsage(item.id, true), (result) => { if (result.usage) setUsage((current) => ({ ...current, [item.id]: result.usage! })); })}>{desktopText('acctSrcUsage')}</button>
           {item.kind === 'managed' && <>
             <button type="button" disabled={busy} onClick={() => { setRenameId(item.id); setRenameText(item.label); }}>{desktopText('acctSrcRename')}</button>

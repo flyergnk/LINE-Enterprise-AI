@@ -74,7 +74,7 @@ export function externalToolList(options: McpServiceOptions, toolScopes: readonl
 
 /** The tools/list rule of the internal endpoint. */
 export async function internalToolList(options: McpServiceOptions, verified: VerifiedInternalAccess, capability: InternalMcpCapability) {
-  const { permissions, roomHistory, lineSend, lineSendOwnChatFiles, chatFolders, chatFolderScope, forwardToSession, summaryGuideWrite, chatRules, chatNotes, todoTools, replyTools, workerTools, memoryTools, taskCaller, codexAssist, mcpExtensionTools, officialLineControl } = verified;
+  const { permissions, roomHistory, lineSend, lineSendOwnChatFiles, chatFolders, chatFolderScope, forwardToSession, summaryGuideWrite, chatRules, chatNotes, todoTools, replyTools, workerTools, memoryTools, taskCaller, codexAssist, mcpExtensionTools, officialLineControl, officialLineControlTools } = verified;
   const allowedTools = (permissions: EffectivePermissions) => MCP_TOOL_DEFINITIONS.filter(
     (definition) => MCP_TOOL_PERMISSIONS[definition.name].some((permission) => permissions[permission] === 'ALLOW')
       && !DISABLED_NOTE_TOOLS.has(definition.name)
@@ -91,9 +91,9 @@ export async function internalToolList(options: McpServiceOptions, verified: Ver
     && (await options.saveAttachments.writableFolders(capability.jobId).catch(() => [])).length > 0) tools.push(SAVE_MESSAGE_ATTACHMENT_TOOL_DEFINITION);
   // codex_assist goes only to the desktop operator, the Primary Admin and a task run, and only when the bridge can run it.
   if (options.codexAssist && codexAssist === true) tools.push(CODEX_ASSIST_TOOL_DEFINITION);
-  // official_line_find_chat goes only to the desktop operator and the Primary Admin, and only when the official LINE control module exists.
-  if (options.officialLineControl && officialLineControl === true) tools.push(OFFICIAL_LINE_FIND_CHAT_TOOL_DEFINITION, OFFICIAL_LINE_SEND_TOOL_DEFINITION, OFFICIAL_LINE_DELETE_MESSAGE_TOOL_DEFINITION);
-  // The six call tools follow the same rule and need the call service.
+  // The three control tools go to the desktop operator, the Primary Admin, a schedule job and a task job, and only when the official LINE control module exists.
+  if (options.officialLineControl && officialLineControlTools === true) tools.push(OFFICIAL_LINE_FIND_CHAT_TOOL_DEFINITION, OFFICIAL_LINE_SEND_TOOL_DEFINITION, OFFICIAL_LINE_DELETE_MESSAGE_TOOL_DEFINITION);
+  // The six call tools go to the desktop operator and the Primary Admin only and need the call service.
   if (options.officialLineCall && officialLineControl === true) tools.push(...OFFICIAL_LINE_CALL_TOOL_DEFINITIONS);
   if (options.lineCall && officialLineControl === true) tools.push(...LINE_CALL_TOOL_DEFINITIONS);
   // The task tools go only to a principal that may call at least one of them: the admin tools to the admin principals, the job tools to a task job.

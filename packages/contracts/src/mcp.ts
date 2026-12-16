@@ -91,6 +91,16 @@ export type McpMessageAttachment = z.infer<typeof McpMessageAttachmentSchema>;
 export const McpMessageKindSchema = z.enum(['text', 'image', 'video', 'audio', 'file', 'sticker', 'contact', 'event', 'location', 'rich']);
 export const McpMessageDirectionSchema = z.enum(['inbound', 'outbound']);
 
+/** Who sent a message through the official LINE send path (docs/architecture/official-line-control.md, Log). */
+export const OFFICIAL_LINE_SENT_SOURCES = ['primary_admin', 'ui', 'schedule', 'task', 'external_client', 'acp_bot'] as const;
+export const McpOfficialLineSentSchema = z.strictObject({
+  source: z.enum(OFFICIAL_LINE_SENT_SOURCES),
+  scheduleId: z.string().min(1).optional(),
+  taskId: z.string().min(1).optional(),
+  jobId: z.string().min(1).optional(),
+});
+export type McpOfficialLineSent = z.infer<typeof McpOfficialLineSentSchema>;
+
 export const McpMessageRecordSchema = z.strictObject({
   accountId: z.string().min(1),
   accountDisplayName: z.string().nullable(),
@@ -107,6 +117,8 @@ export const McpMessageRecordSchema = z.strictObject({
   recalledAt: z.iso.datetime({ offset: true }).nullable(),
   occurredAt: z.iso.datetime({ offset: true }),
   attachments: z.array(McpMessageAttachmentSchema),
+  /** Present only on a message that the official LINE send path sent: the caller that sent it. */
+  officialLineSent: McpOfficialLineSentSchema.optional(),
 });
 export type McpMessageRecord = z.infer<typeof McpMessageRecordSchema>;
 

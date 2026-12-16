@@ -62,6 +62,9 @@ export function effectiveLevel(level: OfficialLineLevel | null, defaultLevel: Of
   return level ?? defaultLevel;
 }
 
+/** A schedule job and a task job have nobody present to approve: an item to a `confirm` chat is denied, with no approval card and no wait. */
+export const isUnattendedJobPrincipal = (principalId: string): boolean => principalId === 'internal:schedule' || principalId.startsWith('internal:task:');
+
 /** Pure function: the level table of the spec and the delete chat type rule. */
 export function decidePermission(input: PermissionInput, config: PermissionPolicyConfig): PermissionDecision {
   const level = effectiveLevel(input.level, input.defaultLevel);

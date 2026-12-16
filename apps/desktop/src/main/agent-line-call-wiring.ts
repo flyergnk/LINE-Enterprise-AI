@@ -2,7 +2,7 @@
 // The feature is off until the app setting `agent_line_call_enabled` is true. While it is off, no call service, no stream server, no voice
 // service and no codec exist, and `tools` is undefined (the MCP service then lists no `line_call_*` tool). The worker still answers no call:
 // Main sends `answerCall` only from this service.
-import { OfficialLineCallRepository, mayAnswerAgentCall } from '@line-agent/database';
+import { AgentTaskRepository, OfficialLineCallRepository, currentRoleAccountId, mayAnswerAgentCall } from '@line-agent/database';
 import type { Pool } from 'pg';
 import { createMediaClient, type OfficialLineCallTools } from './services/official-line-call/index.js';
 import { VoiceService, type CallAgentDeps, type OpenAiVoiceKey, type VoiceServiceDeps } from './services/official-line-call-voice/index.js';
@@ -47,6 +47,8 @@ export interface AgentLineCallWiring {
   apply(on: boolean): Promise<void>;
   shutdown(): Promise<void>;
   verifyVoiceModel(): void;
+  /** A setting of the call Agent changed (voice route or model, greeting, provider, policy): the warm call process is replaced. */
+  refreshWarm(): void;
   /** True while the feature runs and a call exists. */
   callActive(): boolean;
 }
@@ -55,6 +57,7 @@ interface Running {
   service: AgentCallService;
   stop(): Promise<void>;
   verifyVoiceModel(): void;
+  refreshWarm(): void;
 }
 
 const UNAVAILABLE_CODE = 'agent_line_call_unavailable';
@@ -67,6 +70,7 @@ function failureCodeOf(error: unknown): string {
 
 export function createAgentLineCallWiring(deps: AgentLineCallWiringDeps): AgentLineCallWiring {
   const calls = new OfficialLineCallRepository(deps.pool);
+  const agentTasks = new AgentTaskRepository(deps.pool);
   let running: Running | null = null;
   let chain: Promise<void> = Promise.resolve();
   let closed = false;
@@ -97,6 +101,14 @@ export function createAgentLineCallWiring(deps: AgentLineCallWiringDeps): AgentL
         onFailure: (slug, error) => deps.onFailure(slug.replace(/^official_line_call:voice:/, 'official_line_call:agent:'), error),
         openPlayback: service.openPlayback,
         onTrace: (callId, code, info) => service.traceVoice(callId, code, info),
+        // The warm call Agent: the Agent account and the Primary Admin are read again at each start of the warm process.
+        warm: {
+          agentAccountId: () => currentRoleAccountId(deps.pool, 'AGENT', { activeOnly: true }),
+          primaryAdminMid: () => agentTasks.primaryAdminMid(),
+          trace: (code, info) => {
+            void currentRoleAccountId(deps.pool, 'AGENT', { activeOnly: true }).then((accountId) => { if (accountId) service.traceWarm(accountId, code, info); }).catch(() => undefined);
+          },
+        },
       });
       const watching = voice;
       unsubscribe = service.onChange((next, prev) => watching.onCallChange(next, prev));
@@ -104,6 +116,7 @@ export function createAgentLineCallWiring(deps: AgentLineCallWiringDeps): AgentL
     return {
       service,
       verifyVoiceModel: () => { voice?.verifyLocalModel(); },
+      refreshWarm: () => { voice?.refreshWarm(); },
       stop: async () => {
         unsubscribe?.();
         const stoppingVoice = voice;
@@ -147,6 +160,7 @@ export function createAgentLineCallWiring(deps: AgentLineCallWiringDeps): AgentL
     apply: (on) => run(stored(on)),
     shutdown: () => { closed = true; return run(async () => false); },
     verifyVoiceModel: () => { running?.verifyVoiceModel(); },
+    refreshWarm: () => { running?.refreshWarm(); },
     callActive: () => (running?.service.current().phase ?? 'none') !== 'none',
   };
 }

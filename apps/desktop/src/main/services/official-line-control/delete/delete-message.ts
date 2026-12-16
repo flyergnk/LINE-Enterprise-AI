@@ -17,7 +17,7 @@
 // content check of the find did not run); a log row holds the message id only after the lookup found the message (earlier rows hold null).
 import type { ChatWindowFinder, DeleteAction, EnvironmentChecker } from '../../official-line-uia/index.js';
 import type { ApprovalBroker } from '../permissions/approval-broker.js';
-import { decidePermission, type PermissionErrorCode, type PermissionPolicyConfig, type PermissionStore } from '../permissions/policy.js';
+import { decidePermission, isUnattendedJobPrincipal, type PermissionErrorCode, type PermissionPolicyConfig, type PermissionStore } from '../permissions/policy.js';
 import { runWithOperationFrame, type OperationFrameHooks } from '../system/operation-frame.js';
 import { approvalLogState, type SendLogStatus, type SendLogger } from '../system/send-log.js';
 import type { SendQueue } from '../system/send-queue.js';
@@ -163,6 +163,8 @@ export async function deleteMessage(deps: DeleteMessageDeps, request: DeleteMess
   if (decision.outcome === 'deny') return finish({ state: 'denied', code: decision.code });
 
   let approved = false;
+  // Nobody is present to approve a schedule job or a task job: no card, no wait.
+  if (decision.outcome === 'needs_approval' && isUnattendedJobPrincipal(request.principalId)) return finish({ state: 'denied', code: 'official_line_permission_approval_required' });
   if (decision.outcome === 'needs_approval') {
     // The approval card shows the sender (null for an own message) and the text of the message.
     const outcome = await deps.approval.request({ accountId, chatType, chatId, action: 'delete', principalId: request.principalId, origin: request.origin,

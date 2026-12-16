@@ -76,6 +76,8 @@
 .olc-top-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
 .olc-top-row .segmented { margin-bottom: 0; }
 .olc-top-row label.field.olc-field { margin-bottom: 0; }
+.olc-top-row.olc-key-row { align-items: center; }
+.olc-key-input { flex: 1 1 200px; min-width: 0; }
 .olc-filter { flex: 1 1 180px; }
 .olc-filter input { width: 100%; }
 .olc-stop { display: grid; gap: 2px; margin-left: auto; }
@@ -89,6 +91,7 @@
 .olc-voice-part { display: grid; gap: 12px; }
 .olc-radio-row { display: flex; flex-wrap: wrap; gap: 16px; }
 .olc-voice label.field.olc-field { margin-bottom: 0; }
+.olc-voice .olc-model-select select { width: 200px; max-width: 100%; min-width: 0; }
 .olc-status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .olc-account { color: var(--secondary); }
 .olc-pending { margin-bottom: 18px; }

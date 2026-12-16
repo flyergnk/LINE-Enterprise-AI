@@ -99,7 +99,7 @@ export const officialLineSendHandler: InternalStagedToolHandler<FindResources, {
     const parsed = OfficialLineSendInputSchema.safeParse(call.rawArgs);
     if (!parsed.success) return OFFICIAL_LINE_SEND_INVALID_INPUT;
     return sendItemsOutput(await control.sendItems({ ...parsed.data, origin: staged.principalId === 'internal:ui' ? 'ui' : 'internal_job',
-      principalId: staged.principalId }, call.signal));
+      principalId: staged.principalId, jobId: call.context.jobId }, call.signal));
   },
   respond: (_name, output) => sendItemsRespond(output),
 };

@@ -1,17 +1,17 @@
-// Environment check component: LineUia `version`. Reads the version of the official LINE, tells if the version is in the whitelist,
+// Environment check component: LineUia `version`. Reads the version of the official LINE, tells which profile it uses and if that profile is measured,
 // and returns the result of every structure checkpoint. It changes nothing on the screen.
 // It depends only on the uia-client interface. The response holds codes, versions and numbers only.
 import { uiaCauseOf, type UiaClient, type UiaResponse } from '../uia-client.js';
 
 /**
  * Error codes of the environment check. The code of the lower layer (LineUia, uia-client) is in `cause`.
- * - `environment_check_line_not_running`: no LINE process or no main window (cause: uia_line_not_running, uia_main_window_not_found).
- * - `environment_check_version_unsupported`: the LINE version is not in the whitelist (cause: uia_version_unsupported).
+ * - `environment_check_line_not_running`: no LINE process (cause: uia_line_not_running).
+ * - `environment_check_main_window_not_found`: the main window is closed (cause: uia_main_window_not_found, or the failure code of `show_main`).
  * - `environment_check_structure_mismatch`: a structure checkpoint failed (cause: uia_structure_mismatch).
  * - `environment_check_failed`: other failure (cause: for example uia_whitelist_invalid, uia_line_version_ambiguous, uia_client_timeout).
  * - `environment_check_bad_response`: the success response has no required field.
  */
-export const ENVIRONMENT_CHECK_ERROR_CODES = ['environment_check_line_not_running', 'environment_check_version_unsupported',
+export const ENVIRONMENT_CHECK_ERROR_CODES = ['environment_check_line_not_running', 'environment_check_main_window_not_found',
   'environment_check_structure_mismatch', 'environment_check_failed', 'environment_check_bad_response'] as const;
 export type EnvironmentCheckErrorCode = typeof ENVIRONMENT_CHECK_ERROR_CODES[number];
 
@@ -25,15 +25,14 @@ export interface EnvironmentCheckpoint {
 }
 
 export type EnvironmentCheckResult =
-  | { ok: true; version: string; supported: true; checkpoints: EnvironmentCheckpoint[] }
+  /** `version`: the LINE version. `profileVersion`: the version of the setting in use. `measured`: both versions are equal. */
+  | { ok: true; version: string; profileVersion: string; measured: boolean; checkpoints: EnvironmentCheckpoint[] }
   | {
     ok: false;
     code: EnvironmentCheckErrorCode;
     cause?: string;
     /** The LINE version, when LineUia read it. */
     version?: string;
-    /** `uia_version_unsupported` only: the versions of the whitelist. */
-    supportedVersions?: string[];
     /** `uia_structure_mismatch` only: the ids of the failed checkpoints and the result of every checkpoint. */
     failed?: string[];
     checkpoints?: EnvironmentCheckpoint[];
@@ -43,12 +42,10 @@ export interface EnvironmentChecker {
   check(signal: AbortSignal): Promise<EnvironmentCheckResult>;
 }
 
-const LINE_NOT_RUNNING_CAUSES: ReadonlySet<string> = new Set(['uia_line_not_running', 'uia_main_window_not_found']);
-
 /** Pure function: failure code of LineUia -> code of the environment check. */
 export function environmentCheckCode(cause: string): EnvironmentCheckErrorCode {
-  if (LINE_NOT_RUNNING_CAUSES.has(cause)) return 'environment_check_line_not_running';
-  if (cause === 'uia_version_unsupported') return 'environment_check_version_unsupported';
+  if (cause === 'uia_line_not_running') return 'environment_check_line_not_running';
+  if (cause === 'uia_main_window_not_found') return 'environment_check_main_window_not_found';
   if (cause === 'uia_structure_mismatch') return 'environment_check_structure_mismatch';
   return 'environment_check_failed';
 }
@@ -76,13 +73,11 @@ export function parseCheckpoints(value: unknown): EnvironmentCheckpoint[] | null
 }
 
 function failureOf(response: Extract<UiaResponse, { ok: false }>): EnvironmentCheckResult {
-  const supportedVersions = stringList(response.supportedVersions);
   const failed = stringList(response.failed);
   const checkpoints = parseCheckpoints(response.checkpoints);
   return {
     ok: false, code: environmentCheckCode(response.code), cause: uiaCauseOf(response),
     ...(typeof response.version === 'string' ? { version: response.version } : {}),
-    ...(supportedVersions ? { supportedVersions } : {}),
     ...(failed ? { failed } : {}),
     ...(checkpoints ? { checkpoints } : {}),
   };
@@ -94,10 +89,11 @@ export function createEnvironmentChecker(client: UiaClient): EnvironmentChecker 
       const response = await client.request('version', {}, signal);
       if (!response.ok) return failureOf(response);
       const checkpoints = parseCheckpoints(response.checkpoints);
-      if (typeof response.version !== 'string' || response.supported !== true || checkpoints === null) {
+      if (typeof response.version !== 'string' || typeof response.profileVersion !== 'string' || typeof response.measured !== 'boolean'
+        || checkpoints === null) {
         return { ok: false, code: 'environment_check_bad_response', ...(typeof response.version === 'string' ? { version: response.version } : {}) };
       }
-      return { ok: true, version: response.version, supported: true, checkpoints };
+      return { ok: true, version: response.version, profileVersion: response.profileVersion, measured: response.measured, checkpoints };
     },
   };
 }

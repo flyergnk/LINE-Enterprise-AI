@@ -30,7 +30,7 @@ const SYSTEM_SEND_TASK_TYPES: readonly string[] = ['message', 'new_messages'];
 
 export type AgentScheduleStore = Pick<AgentScheduleRepository,
   'list' | 'get' | 'create' | 'update' | 'delete' | 'claimDue' | 'markSubmitted' | 'markFailed' | 'markSent' | 'markSendFailed' | 'markSendUnknown' | 'markNoMessages'
-  | 'recoverStale' | 'listRuns' | 'previousSubmittedFor'> & Partial<Pick<AgentScheduleRepository, 'claimNow' | 'listExternalScoped' | 'updateExternalScoped' | 'deleteExternalScoped'>>;
+  | 'recoverStale' | 'listRuns' | 'previousSubmittedFor'> & Partial<Pick<AgentScheduleRepository, 'claimNow' | 'reorder' | 'listExternalScoped' | 'updateExternalScoped' | 'deleteExternalScoped'>>;
 
 export interface AgentScheduleSubmission { provider: AgentProvider; requestId: string; prompt: string; mcpAccountScope?: readonly string[] | null }
 
@@ -125,7 +125,8 @@ const runDeliveryKey = (delivery: AgentSchedule['delivery']): string => delivery
 function residentProcessChanged(before: AgentSchedule, after: AgentSchedule): boolean {
   if (!before.resident) return false;
   if (!after.enabled || !after.resident || after.residentRestartHours !== before.residentRestartHours) return true;
-  return before.prompt !== after.prompt || before.provider !== after.provider || JSON.stringify(before.task) !== JSON.stringify(after.task)
+  // A model change replaces the process like a provider change: the process was started with the old model.
+  return before.prompt !== after.prompt || before.provider !== after.provider || before.model !== after.model || JSON.stringify(before.task) !== JSON.stringify(after.task)
     || before.targets.map(runTargetKey).join('\n') !== after.targets.map(runTargetKey).join('\n') || runDeliveryKey(before.delivery) !== runDeliveryKey(after.delivery);
 }
 
@@ -381,6 +382,17 @@ export class AgentScheduleService {
     return { scheduleId: schedule.scheduleId, epoch: this.residentEpochs.get(schedule.scheduleId) ?? 0, restartHours: schedule.residentRestartHours };
   }
 
+  /**
+   * The provider and the model of the schedule behind a schedule job (request id `schedule:<id>:<scheduledFor ISO>`), read when the job starts.
+   * Null for another request id and for a schedule that is gone. The caller uses the model only when its own provider is the schedule provider.
+   */
+  async runModel(sourceRequestId: string): Promise<{ provider: AgentSchedule['provider']; model: string | null } | null> {
+    const match = /^schedule:([0-9a-f-]{36}):(.+)$/i.exec(sourceRequestId);
+    if (!match) return null;
+    const schedule = await this.options.store.get(match[1]!);
+    return schedule ? { provider: schedule.provider, model: schedule.model } : null;
+  }
+
   /** Raises the epoch of a schedule and tells the owner to close the processes of the lower epochs. A running job keeps its process until it ends. */
   private retireResident(scheduleId: string, forget = false): void {
     const epoch = (this.residentEpochs.get(scheduleId) ?? 0) + 1;
@@ -524,7 +536,7 @@ export class AgentScheduleService {
 
   private async createWithAccountScope(input: AgentScheduleCreateInput, accountScope: readonly string[] | null, signal?: AbortSignal): Promise<AgentSchedule> {
     const invalid = agentScheduleShapeError({ prompt: input.prompt, targets: input.targets, task: input.task, delivery: input.delivery,
-      recurrence: input.recurrence, provider: input.provider, resident: input.resident, residentRestartHours: input.residentRestartHours });
+      recurrence: input.recurrence, provider: input.provider, resident: input.resident, residentRestartHours: input.residentRestartHours, model: input.model });
     if (invalid) throw new AgentScheduleError('SCHEDULE_INVALID', invalid);
     const resolved: AgentScheduleCreateInput = {
       ...input,
@@ -548,7 +560,10 @@ export class AgentScheduleService {
     const invalid = agentScheduleShapeError({
       prompt: patch.prompt ?? current.prompt, targets: patch.targets ?? current.targets, task: patch.task ?? current.task,
       delivery: patch.delivery ?? current.delivery, recurrence: patch.recurrence ?? current.recurrence, provider: patch.provider ?? current.provider, resident,
-      residentRestartHours: resident ? patch.residentRestartHours ?? current.residentRestartHours : patch.residentRestartHours ?? null });
+      residentRestartHours: resident ? patch.residentRestartHours ?? current.residentRestartHours : patch.residentRestartHours ?? null,
+      // Same rule as the store: a named model wins; else it stays, and it is null after a provider change or for a system message.
+      model: patch.model !== undefined ? patch.model
+        : (patch.provider ?? current.provider) !== current.provider || (patch.task ?? current.task).type === 'message' ? null : current.model });
     if (invalid) throw new AgentScheduleError('SCHEDULE_INVALID', invalid);
     const resolved: AgentScheduleUpdatePatch = { ...patch };
     if (patch.task) resolved.task = await this.resolveForwardTask(patch.task);
@@ -589,6 +604,13 @@ export class AgentScheduleService {
     const deleted = await this.options.store.delete(scheduleId);
     if (deleted) { this.retireResident(scheduleId, true); this.options.publish?.(); }
     return deleted;
+  }
+
+  /** Writes the display order of the active schedules (the full list of the active tab). Throws SCHEDULE_ORDER_STALE when the list differs from the stored set. */
+  async reorder(scheduleIds: readonly string[]): Promise<void> {
+    if (!this.options.store.reorder) throw new AgentScheduleError('SCHEDULE_NOT_FOUND', 'Schedule not found.');
+    await this.options.store.reorder(scheduleIds);
+    this.options.publish?.();
   }
 
   async deleteExternal(scheduleId: string, allowedAccountIds: readonly string[], signal?: AbortSignal): Promise<boolean> {

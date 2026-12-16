@@ -55,6 +55,10 @@ export type ScheduleFormState = {
   deliveryMode: 'primary_admin' | 'record_only' | 'line_target';
   deliveryTarget: AgentScheduleSendTarget | null;
   provider: AgentProvider;
+  /** The model of the provider; '' = the default model (null in the schedule). */
+  model: string;
+  /** True when the schedule had a model when the form opened: an empty model then sends null to clear it. */
+  modelStored: boolean;
   timezone: string;
   /** Random start delay of 0..5 minutes after the nominal time. */
   jitterMinutes: number;
@@ -126,7 +130,7 @@ export function defaultFormState(provider: AgentProvider, now = new Date()): Sch
     keywords: [], newMessages: defaultNewMessagesDraft(), targets: [], prompt: '',
     kind: 'daily', onceAt: isoToWall(nextHour, timezone), time: '09:00', days: [1, 2, 3, 4, 5], everyMinutes: '60',
     anchorAt: isoToWall(now, timezone), cron: '0 9 * * 1-5', windowMode: 'since_last_run', lookbackMinutes: '1440',
-    deliveryMode: 'primary_admin', deliveryTarget: null, provider, timezone, jitterMinutes: AGENT_SCHEDULE_JITTER_MAX_MINUTES,
+    deliveryMode: 'primary_admin', deliveryTarget: null, provider, model: '', modelStored: false, timezone, jitterMinutes: AGENT_SCHEDULE_JITTER_MAX_MINUTES,
     resident: false, residentHours: String(AGENT_SCHEDULE_RESIDENT_RESTART_DEFAULT_HOURS), residentStored: false, enabled: true,
   };
 }
@@ -161,7 +165,7 @@ export function formStateFromSchedule(stored: AgentSchedule, accounts: ScheduleA
   const schedule = scheduleWithLiveAccounts(stored, accounts);
   const base = defaultFormState(schedule.provider);
   const next: ScheduleFormState = {
-    ...base, title: schedule.title, prompt: schedule.prompt, provider: schedule.provider, timezone: schedule.timezone,
+    ...base, title: schedule.title, prompt: schedule.prompt, provider: schedule.provider, model: schedule.model ?? '', modelStored: schedule.model !== null, timezone: schedule.timezone,
     targets: schedule.targets.map((target) => ({ ...target })), taskType: schedule.task.type, enabled: schedule.enabled, jitterMinutes: schedule.jitterMinutes,
     resident: schedule.resident, residentStored: schedule.resident, residentHours: String(schedule.residentRestartHours ?? AGENT_SCHEDULE_RESIDENT_RESTART_DEFAULT_HOURS),
     kind: schedule.recurrence.kind,
@@ -334,7 +338,9 @@ export function buildScheduleInput(form: ScheduleFormState): { input: AgentSched
       : { type: 'keyword_digest', keywords: form.keywords });
   return {
     input: {
-      title, prompt, provider: form.provider, recurrence: recurrence.recurrence, timezone: form.timezone, targets: isMessage ? [] : form.targets,
+      title, prompt, provider: form.provider, recurrence: recurrence.recurrence,
+      // A named model is sent. A form that opened with a stored model and has none now sends null, so the update clears it. A system message has no model.
+      ...(!isMessage && form.model.trim() !== '' ? { model: form.model.trim() } : form.modelStored ? { model: null } : {}), timezone: form.timezone, targets: isMessage ? [] : form.targets,
       task, window,
       delivery: isForward ? ((form.actForward || form.forwardMode === 'image_text') && form.deliveryTarget ? { mode: 'line_target', target: form.deliveryTarget } : { mode: 'record_only' })
         : form.deliveryMode === 'line_target' && form.deliveryTarget ? { mode: 'line_target', target: form.deliveryTarget }

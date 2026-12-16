@@ -10,6 +10,12 @@ import { WhisperError, type WhisperBackend, type WhisperServer, type WhisperStar
 const LOCAL_SAMPLE_RATE = 16000;
 const PLAYBACK_SAMPLE_RATE = 48000;
 const AGENT_ECHO_GUARD_MS = 400;
+/** The time between two checks of the call state while a background result waits. */
+const BACKGROUND_POLL_MS = 300;
+/** The wait phrase: said once when a turn has no reply after this time. The check repeats every poll time while the call is not quiet. */
+const WAIT_PHRASE_MS = 3_000;
+const WAIT_POLL_MS = 300;
+const WAIT_PHRASE = '我查一下，請稍等。';
 
 export interface LocalRouteOptions {
   media: MediaClient;
@@ -76,8 +82,14 @@ export function startLocalRoute(options: LocalRouteOptions): VoiceRouteHandle {
   /** The greeting closes when its synthesis ended (utterance 1) and the playback queue is empty (the last frame left the uplink). */
   const closeGreeting = (): void => { if (greetingOpen && utterancesEnded >= 1 && playbackIdle) greetingOpen = false; };
   if (greeting !== '' && !hasGreeting) { trace('voice_greeting_skipped', 'reason:normalized_empty'); options.agent.dropGreeting?.(); }
-  /** The number of an Agent reply (the greeting is not counted). */
-  const replyNumber = (number: number): number => number - (hasGreeting ? 1 : 0);
+  /** The numbers of the utterances that are wait phrases: they are no Agent reply and have no `voice_tts_play` record. */
+  const waitUtterances = new Set<number>();
+  /** The number of an Agent reply (the greeting and the wait phrases are not counted). */
+  const replyNumber = (number: number): number => {
+    let earlierWaits = 0;
+    for (const waitNumber of waitUtterances) if (waitNumber < number) earlierWaits += 1;
+    return number - (hasGreeting ? 1 : 0) - earlierWaits;
+  };
   const openPlayback: OpenPlayback = options.openPlayback ?? ((rate, handlers) => options.media.startPlayback(options.outputDevice, rate, handlers));
   const playback: PlaybackSession = openPlayback(PLAYBACK_SAMPLE_RATE, {
     onIdle: () => { playbackIdle = true; lastAgentAudioAt = Date.now(); closeGreeting(); maybeHangUp(); },
@@ -92,7 +104,7 @@ export function startLocalRoute(options: LocalRouteOptions): VoiceRouteHandle {
       if (startedAt !== undefined) {
         speakAt.delete(number);
         if (hasGreeting && number === 1) { greetingPending = false; trace('voice_greeting_play', `ms:${Date.now() - routeStartedAt}`, 'tts'); }
-        else trace('voice_tts_play', `n:${replyNumber(number)}:ms:${Date.now() - startedAt}`, 'tts');
+        else if (!waitUtterances.has(number)) trace('voice_tts_play', `n:${replyNumber(number)}:ms:${Date.now() - startedAt}`, 'tts');
       }
       playbackIdle = false;
       lastAgentAudioAt = Date.now();
@@ -134,9 +146,30 @@ export function startLocalRoute(options: LocalRouteOptions): VoiceRouteHandle {
         turns += 1;
         const turn = turns;
         const turnStartedAt = Date.now();
+        // The wait phrase: 3 s after the turn started and no reply yet, the route says one short sentence (once for each turn). It waits while the caller
+        // speaks or the Agent speaks. A barge-in cuts it like any Agent speech (it is a normal utterance of the synthesis).
+        let waitSpoken = false;
+        let waitTimer: ReturnType<typeof setTimeout> | null = null;
+        const tryWait = (): void => {
+          waitTimer = null;
+          if (stopped || waitSpoken) return;
+          if (!segmenter.isInSpeech && transcribing === 0 && !isSpeaking() && playbackIdle && !hangUpPending) {
+            waitSpoken = true;
+            spoken += 1; waitUtterances.add(spoken); speakAt.set(spoken, Date.now());
+            speech.speak(WAIT_PHRASE);
+            trace('voice_agent_wait_phrase', `n:${turn}`, 'reply');
+            return;
+          }
+          waitTimer = setTimeout(tryWait, WAIT_POLL_MS);
+        };
+        waitTimer = setTimeout(tryWait, WAIT_PHRASE_MS);
         let raw: string;
         try { raw = await options.agent.reply(text, abort.signal); }
-        catch (error) { if (!stopped) trace(codeOf(error), `n:${turn}:stage:agent`, 'reply'); throw error; }
+        catch (error) {
+          if (!stopped) trace(codeOf(error), `n:${turn}:stage:agent${error instanceof CallAgentError && error.detail ? `:${error.detail}` : ''}`, 'reply');
+          throw error;
+        }
+        finally { if (waitTimer !== null) { clearTimeout(waitTimer); waitTimer = null; } waitSpoken = true; }
         const reply = splitHangUp(raw);
         if (stopped) return;
         trace('voice_agent_reply', `n:${turn}:ms:${Date.now() - turnStartedAt}`, 'reply');
@@ -153,10 +186,37 @@ export function startLocalRoute(options: LocalRouteOptions): VoiceRouteHandle {
     }
   };
 
+  // Results of background sub-agents (a turn of the Agent process that the caller did not start). A result is spoken when the call is quiet:
+  // no turn runs, no caller text waits, no utterance is cut or in recognition, the caller is not speaking, and the playback is idle.
+  // While the caller speaks or a turn runs, the caller text goes with the next turn (the merge rule above); the result waits.
+  const backgroundQueue: Array<{ raw: string; n: number }> = [];
+  let transcribing = 0;
+  let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
+  const callIsQuiet = (): boolean => !turnRunning && queued === '' && transcribing === 0 && playbackIdle && !isSpeaking() && !hangUpPending && !segmenter.isInSpeech;
+  const flushBackground = (): void => {
+    backgroundTimer = null;
+    if (stopped || backgroundQueue.length === 0) return;
+    if (callIsQuiet()) {
+      const { raw } = backgroundQueue.shift()!;
+      const reply = splitHangUp(raw);
+      // The same hang-up rule as a reply of a turn.
+      if (reply.hangUp) hangUpPending = true;
+      if (normalizeSpeechText(reply.text) !== '') { spoken += 1; speakAt.set(spoken, Date.now()); speech.speak(reply.text); }
+      else maybeHangUp();
+    }
+    if (backgroundQueue.length > 0) backgroundTimer = setTimeout(flushBackground, BACKGROUND_POLL_MS);
+  };
+  options.agent.onBackgroundReply?.((raw, n) => {
+    if (stopped) return;
+    backgroundQueue.push({ raw, n });
+    if (backgroundTimer === null) backgroundTimer = setTimeout(flushBackground, 0);
+  });
+
   let chain: Promise<void> = Promise.resolve();
   const onUtterance = (pcm: Buffer, durationMs: number, reason?: 'max'): void => {
     utteranceCount += 1;
     const index = utteranceCount;
+    transcribing += 1;
     // The segmenter closed an utterance (before whisper runs). The record has the number and the length only.
     trace('voice_utterance_cut', `n:${index}:ms:${Math.max(0, Math.round(durationMs))}${reason ? `:r:${reason}` : ''}`, 'utterance');
     chain = chain.then(async () => {
@@ -177,7 +237,7 @@ export function startLocalRoute(options: LocalRouteOptions): VoiceRouteHandle {
       } catch (error) {
         if (!stopped) { trace(codeOf(error), `n:${index}:stage:whisper`, 'utterance'); fail(codeOf(error)); }
       }
-    });
+    }).finally(() => { transcribing -= 1; });
   };
 
   const segmenter = new UtteranceSegmenter({
@@ -198,6 +258,9 @@ export function startLocalRoute(options: LocalRouteOptions): VoiceRouteHandle {
     if (stopped) return;
     stopped = true;
     abort.abort();
+    if (backgroundTimer !== null) { clearTimeout(backgroundTimer); backgroundTimer = null; }
+    // A result that was not spoken before the end is dropped (one record for each).
+    for (const item of backgroundQueue.splice(0)) trace('voice_agent_background_dropped', `r:${item.n}`, 'background');
     segmenter.reset();
     speech.close();
     playback.close();

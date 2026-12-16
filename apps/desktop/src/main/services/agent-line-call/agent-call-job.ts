@@ -12,7 +12,7 @@ export interface AgentCallJobDeps {
   jobs: Pick<AgentCallJobRepository, 'open' | 'setWorkspace' | 'finish' | 'isRunning'>;
   environment: Pick<AgentJobEnvironment, 'prepare' | 'finish'>;
   /** The launcher is read at each open: it exists after the MCP service starts. */
-  launcher(): Pick<InternalMcpLauncher, 'endpoint' | 'skill' | 'bindResident' | 'releaseResident'> | null;
+  launcher(): Pick<InternalMcpLauncher, 'endpoint' | 'skill' | 'bindResident' | 'releaseResident' | 'release'> | null;
   /** The waits between the tries to end the job (default 1 s, 2 s). */
   retryDelaysMs?: readonly number[];
   /** The workspace folder that the job row holds until the job plan gives the real folder. */
@@ -66,6 +66,11 @@ export function createAgentCallJobProvider(deps: AgentCallJobDeps): CallJobProvi
         return {
           jobId, workspacePath: plan.workspacePath, tools: plan.tools, ...(plan.extensions ? { extensions: plan.extensions } : {}),
           mcpEndpoint, skill, identityBlock, finish,
+          // The job gives up the token slot but not the token: the slot of the key stays (idle, unbound) and `finish` does not release it.
+          detach: () => {
+            boundKey = null;
+            try { launcher.release?.(jobId); } catch (error) { deps.onFailure('agent_call:job_release_failed', error); }
+          },
           isRunning: () => deps.jobs.isRunning(jobId),
           bindCode: () => bindCode,
           bind: (residentKey, fresh) => {

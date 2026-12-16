@@ -1,8 +1,8 @@
 import type { Pool } from 'pg';
-import type { ChatType } from '@line-agent/contracts';
+import { CLAUDE_MODEL_ALIASES, type ChatType } from '@line-agent/contracts';
 import { PEER_CONTACT_JOIN } from './name-resolution.js';
 import {
-  AGENT_LINE_CALL_ENABLED_KEY, AGENT_LINE_CALL_GREETING_KEY, OFFICIAL_LINE_CALL_CAPTURE_DEVICE_KEY, OFFICIAL_LINE_CALL_ENABLED_KEY, OFFICIAL_LINE_CALL_VOICE_ANSWER_DELAY_KEY, OFFICIAL_LINE_CALL_VOICE_LOCAL_MODEL_KEY,
+  CALL_AGENT_MODEL_KEY, AGENT_LINE_CALL_ENABLED_KEY, AGENT_LINE_CALL_GREETING_KEY, OFFICIAL_LINE_CALL_CAPTURE_DEVICE_KEY, OFFICIAL_LINE_CALL_ENABLED_KEY, OFFICIAL_LINE_CALL_VOICE_ANSWER_DELAY_KEY, OFFICIAL_LINE_CALL_VOICE_LOCAL_MODEL_KEY,
   OFFICIAL_LINE_CALL_VOICE_OPENAI_MODEL_KEY, OFFICIAL_LINE_CALL_VOICE_OUTPUT_DEVICE_KEY, OFFICIAL_LINE_CALL_VOICE_ROUTE_KEY,
   OFFICIAL_LINE_CALL_VOICE_TTS_VOICE_KEY, OFFICIAL_LINE_CALL_VOICE_WHISPER_BACKEND_KEY, OFFICIAL_LINE_DEFAULT_CALL_ANSWER_KEY,
 } from './settings-repository.js';
@@ -251,12 +251,12 @@ export class OfficialLineCallRepository {
       return (isVoiceValue(name, value) ? value : DEFAULT_VOICE_SETTINGS[name]) as OfficialLineCallVoiceSettings[K];
     };
     return { route: pick('route'), answerDelayMs: pick('answerDelayMs'), outputDevice: pick('outputDevice'), openaiModel: pick('openaiModel'),
-      localModel: pick('localModel'), ttsVoice: pick('ttsVoice'), whisperBackend: pick('whisperBackend') };
+      localModel: pick('localModel'), ttsVoice: pick('ttsVoice'), whisperBackend: pick('whisperBackend'), callAgentModel: pick('callAgentModel') };
   }
 
-  /** Writes one voice setting. A value that is not valid throws. `outputDevice` null removes the row. */
+  /** Writes one voice setting. A value that is not valid throws. `outputDevice` null and `callAgentModel` `default` remove the row. */
   async setVoiceSetting<K extends VoiceSettingName>(name: K, value: OfficialLineCallVoiceSettings[K]): Promise<void> {
-    if (name === 'outputDevice' && value === null) {
+    if ((name === 'outputDevice' && value === null) || (name === 'callAgentModel' && value === 'default')) {
       await this.pool.query('DELETE FROM app_settings WHERE key = $1', [VOICE_KEYS[name]]);
       return;
     }
@@ -273,6 +273,8 @@ export const VOICE_LOCAL_MODELS = ['small', 'medium', 'large-v3-turbo'] as const
 /** The computing of the local speech recognition: the GPU (NVIDIA CUDA) program or the CPU program. */
 export const VOICE_WHISPER_BACKENDS = ['gpu', 'cpu'] as const;
 export const VOICE_ANSWER_DELAY_MAX_MS = 30000;
+/** The call Agent model: `default` (no row) means `haiku`; the others are the Claude aliases. */
+export const VOICE_CALL_AGENT_MODELS = ['default', ...CLAUDE_MODEL_ALIASES] as const;
 
 /** The voice settings of the call voice service. `outputDevice` null: not set. */
 export interface OfficialLineCallVoiceSettings {
@@ -285,18 +287,20 @@ export interface OfficialLineCallVoiceSettings {
   ttsVoice: string;
   /** `gpu` uses the CUDA program when it is installed; the CPU program otherwise. */
   whisperBackend: typeof VOICE_WHISPER_BACKENDS[number];
+  /** The model of the call Agent turns (app setting `call_agent_model`). `default` is `haiku`. */
+  callAgentModel: typeof VOICE_CALL_AGENT_MODELS[number];
 }
 export type VoiceSettingName = keyof OfficialLineCallVoiceSettings;
 
 export const DEFAULT_VOICE_SETTINGS: OfficialLineCallVoiceSettings = Object.freeze({
-  route: 'off', answerDelayMs: 5000, outputDevice: null, openaiModel: 'gpt-realtime-2.1-mini', localModel: 'small', ttsVoice: 'default', whisperBackend: 'gpu',
+  route: 'off', answerDelayMs: 5000, outputDevice: null, openaiModel: 'gpt-realtime-2.1-mini', localModel: 'small', ttsVoice: 'default', whisperBackend: 'gpu', callAgentModel: 'default',
 });
 
 const VOICE_KEYS: Record<VoiceSettingName, string> = {
   route: OFFICIAL_LINE_CALL_VOICE_ROUTE_KEY, answerDelayMs: OFFICIAL_LINE_CALL_VOICE_ANSWER_DELAY_KEY,
   outputDevice: OFFICIAL_LINE_CALL_VOICE_OUTPUT_DEVICE_KEY, openaiModel: OFFICIAL_LINE_CALL_VOICE_OPENAI_MODEL_KEY,
   localModel: OFFICIAL_LINE_CALL_VOICE_LOCAL_MODEL_KEY, ttsVoice: OFFICIAL_LINE_CALL_VOICE_TTS_VOICE_KEY,
-  whisperBackend: OFFICIAL_LINE_CALL_VOICE_WHISPER_BACKEND_KEY,
+  whisperBackend: OFFICIAL_LINE_CALL_VOICE_WHISPER_BACKEND_KEY, callAgentModel: CALL_AGENT_MODEL_KEY,
 };
 
 const VOICE_CONTROL_CHARS = new RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]');
@@ -308,6 +312,8 @@ function isVoiceValue(name: VoiceSettingName, value: unknown): boolean {
     case 'openaiModel': return (VOICE_OPENAI_MODELS as readonly unknown[]).includes(value);
     case 'localModel': return (VOICE_LOCAL_MODELS as readonly unknown[]).includes(value);
     case 'whisperBackend': return (VOICE_WHISPER_BACKENDS as readonly unknown[]).includes(value);
+    // `default` is accepted so that the write path can remove the row; a read gives `default` for a missing row.
+    case 'callAgentModel': return (CLAUDE_MODEL_ALIASES as readonly unknown[]).includes(value) || value === 'default';
     // The same rule as isValidMediaName of the media client: 1 to 512 characters, no control characters.
     case 'outputDevice': case 'ttsVoice': return typeof value === 'string' && value.length >= 1 && value.length <= 512 && !VOICE_CONTROL_CHARS.test(value);
   }

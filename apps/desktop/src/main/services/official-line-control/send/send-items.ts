@@ -20,10 +20,11 @@ import type { ChatWindowFinder, EnvironmentChecker, FileDialogSender, ImagePaste
 import { buildChatContentExpectation, type FindExpectationConfig, type FindExpectationStore } from '../find/find-expectation.js';
 import { planMentions, type MentionCandidate } from '../mentions/mentions.js';
 import type { ApprovalBroker } from '../permissions/approval-broker.js';
-import { decidePermission, type PermissionErrorCode, type PermissionPolicyConfig, type PermissionStore } from '../permissions/policy.js';
+import { decidePermission, isUnattendedJobPrincipal, type PermissionErrorCode, type PermissionPolicyConfig, type PermissionStore } from '../permissions/policy.js';
 import { runWithOperationFrame, type OperationFrameHooks } from '../system/operation-frame.js';
 import type { SendFileCheckResult } from '../system/send-file-check.js';
 import { approvalLogState, type SendLogItemKind, type SendLogStatus, type SendLogger } from '../system/send-log.js';
+import type { SendExpectationHandle, SendExpectations } from '../system/send-expectations.js';
 import type { SendQueue } from '../system/send-queue.js';
 import type { UiaLock } from '../system/uia-lock.js';
 import { checkTargetFront, type TargetFrontStore } from '../target/front-checks.js';
@@ -39,9 +40,10 @@ import { sendMedia, sendText, type SendStepResult } from './send-steps.js';
  * - `official_line_send_prepare_failed`: a database read before the item failed; nothing was sent. `cause` has the code of the error.
  * - `official_line_send_item_error`: the work of an item that had started threw an error; the item is `unknown` and must not be sent again.
  * - `official_line_mention_candidates_failed`: the member list for the mentions could not be read; nothing was sent.
+ * - `official_line_send_expectation_failed`: the send mark of the item could not be written; nothing was sent. `cause` has the code of the error.
  */
 export const SEND_ITEMS_ERROR_CODES = ['official_line_send_queue_skipped', 'official_line_same_name_single_item', 'official_line_cancelled',
-  'official_line_send_prepare_failed', 'official_line_send_item_error', 'official_line_mention_candidates_failed',
+  'official_line_send_prepare_failed', 'official_line_send_item_error', 'official_line_mention_candidates_failed', 'official_line_send_expectation_failed',
   /** The call ran for `callDeadlineMs` before the item could start; the item did not start. */
   'official_line_call_deadline'] as const;
 export type SendItemsErrorCode = typeof SEND_ITEMS_ERROR_CODES[number];
@@ -86,6 +88,11 @@ export interface SendItemsDeps extends OperationFrameHooks {
   config: SendItemsConfig;
   /** Diagnostic hook for each item that ends `failed` or `unknown`: kind, state, code and cause only. It never gets a title, a path or a text. */
   onItemFailure?(info: { index: number; kind: SendLogItemKind; state: 'failed' | 'unknown'; code: string; cause?: string }): void;
+  /**
+   * The send mark (system/send-expectations.ts): the dispatcher registers each item right before its UIA action and settles it with the result.
+   * The send log row of the item carries the registered send id. Without it no mark is made.
+   */
+  expectations?: SendExpectations;
 }
 
 export interface SendItemsRequest {
@@ -96,6 +103,8 @@ export interface SendItemsRequest {
   origin: OfficialLineOrigin;
   /** The principal of the caller (stored in the send log and the approval row). */
   principalId: string;
+  /** The Agent job that called the tool (an internal job); stored with the send mark. */
+  jobId?: string;
 }
 
 /** The result of one item, in item order. */
@@ -110,7 +119,7 @@ export type SendItemsResult =
   | { ok: false; code: string; cause?: string; results?: SendItemOutcome[] };
 
 /** The state of one item before the final result is made. */
-interface ItemDetail extends SendStepResult { kind: SendLogItemKind; notStarted?: boolean }
+interface ItemDetail extends SendStepResult { kind: SendLogItemKind; notStarted?: boolean; sendId?: string }
 
 function codeOf(error: unknown): string | undefined {
   const code = (error as { code?: unknown } | null)?.code;
@@ -138,10 +147,11 @@ export async function sendItems(deps: SendItemsDeps, request: SendItemsRequest, 
   const logged = new Set<number>();
   const kindOf = (item: SendItemInput): SendLogItemKind => (item.type === 'text' ? 'text' : 'file');
 
-  const log = async (index: number, kind: SendLogItemKind, status: SendLogStatus, error: { code: string; cause?: string } | null): Promise<boolean> => {
+  const log = async (index: number, kind: SendLogItemKind, status: SendLogStatus, error: { code: string; cause?: string } | null,
+    sendId?: string): Promise<boolean> => {
     const written = await deps.logger.record({ callId, itemIndex: index, accountId, chatType, chatId, action: 'send', itemKind: kind, status,
       error: error ? { code: error.code, ...(error.cause ? { lowerCode: error.cause } : {}) } : null,
-      principalId: request.principalId, origin: request.origin, targetMessageId: null });
+      principalId: request.principalId, origin: request.origin, targetMessageId: null, ...(sendId ? { sendId } : {}) });
     logged.add(index);
     if (!written.ok && logState.failure === null) logState.failure = written.cause ? { cause: written.cause } : {};
     return written.ok;
@@ -185,6 +195,10 @@ export async function sendItems(deps: SendItemsDeps, request: SendItemsRequest, 
   }
 
   let approved = false;
+  if (decision.outcome === 'needs_approval' && isUnattendedJobPrincipal(request.principalId)) {
+    // Nobody is present to approve a schedule job or a task job: no card, no wait. The post-queue recheck gives the same code.
+    return allItems('denied', 'official_line_permission_approval_required');
+  }
   if (decision.outcome === 'needs_approval') {
     const outcome = await deps.approval.request({ accountId, chatType, chatId, action: 'send', principalId: request.principalId, origin: request.origin,
       items: request.items }, signal);
@@ -233,6 +247,7 @@ export async function sendItems(deps: SendItemsDeps, request: SendItemsRequest, 
       const env = await deps.environment.check(itemSignal);
       if (!env.ok) return { kind, state: 'failed', code: env.code, ...(env.cause === undefined ? {} : { cause: env.cause }) };
       const previous = await safely(() => deps.sendAction.captureForeground(itemSignal), null);
+      let mark: SendExpectationHandle | undefined;
       try {
         const opened = await deps.finder.find(title, itemSignal, expectation, { backgroundOnly: true });
         if (!opened.ok) return { kind, state: 'failed', code: opened.code, ...(opened.cause === undefined ? {} : { cause: opened.cause }) };
@@ -241,13 +256,27 @@ export async function sendItems(deps: SendItemsDeps, request: SendItemsRequest, 
         const state = await deps.stateChecker.check(title, itemSignal, chatType);
         if (!state.ok) return { kind, state: 'failed', code: state.code, ...(state.cause === undefined ? {} : { cause: state.cause }), sameName: same };
         const ports = { sendAction: deps.sendAction, resultChecker: deps.resultChecker, imagePaster: deps.imagePaster, fileSender: deps.fileSender };
+        // The send mark: registered right before the UIA action. A text is kept as its hash only (the text after the mention expansion).
+        if (deps.expectations && (item.type === 'text' || file)) {
+          try {
+            mark = await deps.expectations.register({ accountId, chatType, chatId, kind: item.type === 'text' ? 'text' : file!.media,
+              ...(item.type === 'text' ? { text: plan && plan.mentions.length > 0 ? plan.messageText : item.text } : {}),
+              jobId: request.jobId ?? null, principalId: request.principalId, origin: request.origin });
+          } catch (error) {
+            // No mark, no send: nothing was sent yet.
+            const cause = codeOf(error);
+            return { kind, state: 'failed', code: 'official_line_send_expectation_failed', ...(cause ? { cause } : {}), sameName: same };
+          }
+        }
         const result = item.type === 'text' ? await sendText(ports, title, item.text, itemSignal, plan, chatType)
           : file ? await sendMedia(ports, title, file.media, file.path, itemSignal, chatType) : { state: 'failed' as const, code: 'official_line_send_file_invalid' };
-        return { kind, ...result, sameName: same };
+        await mark?.settle(result.state);
+        return { kind, ...result, sameName: same, ...(mark ? { sendId: mark.sendId } : {}) };
       } catch (error) {
         // The item had started: it may have been sent, so it is unknown and is never sent again.
+        await mark?.settle('unknown');
         const cause = codeOf(error);
-        return { kind, state: 'unknown', code: 'official_line_send_item_error', ...(cause ? { cause } : {}) };
+        return { kind, state: 'unknown', code: 'official_line_send_item_error', ...(cause ? { cause } : {}), ...(mark ? { sendId: mark.sendId } : {}) };
       } finally {
         if (previous !== null) await safely(async () => { await deps.sendAction.restoreForeground(previous, itemSignal); }, undefined);
       }
@@ -299,7 +328,8 @@ export async function sendItems(deps: SendItemsDeps, request: SendItemsRequest, 
       details[index] = detail;
       if (detail.sameName) { sameName.after = index; stop.abort(); }
       if (!detail.notStarted) {
-        const written = await log(index, detail.kind, detail.state, detail.code ? { code: detail.code, ...(detail.cause ? { cause: detail.cause } : {}) } : null);
+        const written = await log(index, detail.kind, detail.state, detail.code ? { code: detail.code, ...(detail.cause ? { cause: detail.cause } : {}) } : null,
+          detail.sendId);
         if (!written) stop.abort();
         if (detail.state !== 'sent' && detail.code) {
           deps.onItemFailure?.({ index, kind: detail.kind, state: detail.state, code: detail.code, ...(detail.cause ? { cause: detail.cause } : {}) });

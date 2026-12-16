@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { captureScheduleForward } from './schedule-forward-repository.js';
 import { captureTaskTriggersSafely } from './agent-task-repository.js';
 import { captureTodoSafely } from './todo-repository.js';
+import { matchOfficialLineSend } from './official-line-send-mark.js';
 import { ContactDescriptorSchema, TalkInboundEnvelopeSchema, JsonValueSchema, normalizeNativePicturePath, type ContactDescriptor, type InboundEnvelope, type JsonValue } from '@line-agent/contracts';
 import { Buffer } from 'node:buffer';
 import type { Pool, PoolClient } from 'pg';
@@ -1591,6 +1592,14 @@ export class ExternalMonitorRepository {
           { chatType: row.chatType, chatId: row.chatId, messageId: row.canonicalMessageId });
       };
 
+      // The send mark: a new message of the monitored account that fits an expectation of the official LINE send path. The confirmation row is
+      // written in this transaction, so no reader sees the message without the mark.
+      const markOfficialSent = async (row: ExternalObservation): Promise<boolean> => {
+        if (!row.canonicalMessageId || !authority.own_mid || row.senderId !== authority.own_mid) return false;
+        return matchOfficialLineSend(client, { accountId: input.accountId, chatType: row.chatType, chatId: row.chatId, kind: row.kind,
+          text: row.text ?? null, messageId: row.canonicalMessageId, sentAt: row.occurredAt });
+      };
+
       const nameCandidates: ExternalObservation[] = [];
       if (forward.length) {
         await ensureBatchReceipt();
@@ -1604,6 +1613,8 @@ export class ExternalMonitorRepository {
             ON CONFLICT (source_id,generation,observation_id) DO NOTHING RETURNING observation_id`,
           [input.sourceId, input.accountId, input.generation, observation.observationId, input.batchId, observation.canonicalMessageId,
             normalizedDigest, normalizedJson]);
+          // A message that the official LINE path sent creates no Agent dispatch, no schedule forward, no task trigger and no to-do.
+          const officialSent = staged.rowCount === 1 && await markOfficialSent(observation);
           const directMapping = hasNativeLineMessageIdentity(observation) && observation.chatType === 'direct' && authority.agent_own_mid
             && observation.chatId === authority.agent_own_mid && observation.senderId === authority.own_mid;
           const groupMapping = observation.chatType === 'group' || observation.chatType === 'room'
@@ -1612,7 +1623,7 @@ export class ExternalMonitorRepository {
                WHERE c.account_id=$1 AND c.chat_type=$2 AND c.chat_id=$3 AND cm.member_id=$4`,
               [authority.admin_binding_account_id, observation.chatType, observation.chatId, authority.agent_own_mid])
             : null;
-          if (staged.rowCount === 1 && input.dispatchEligible === true && observation.senderId.length > 0
+          if (staged.rowCount === 1 && input.dispatchEligible === true && !officialSent && observation.senderId.length > 0
             && ['text','image','video','audio','file','sticker','contact','event','location','rich'].includes(observation.kind)
             && hasNativeLineMessageIdentity(observation) && authority.agent_own_mid
             && control.rows[0]?.active_account_id === authority.admin_binding_account_id
@@ -1680,7 +1691,7 @@ export class ExternalMonitorRepository {
           if (await upsertCanonicalLineMessage(client, input.accountId, input.sourceId, observation)) rememberChanged(observation);
           // A message that holds a verification code or a room token (text, attachment names, raw data) creates no work:
           // no schedule forward, no task trigger and no to-do. It is stored only.
-          if (staged.rowCount === 1 && input.dispatchEligible === true && !observationHoldsSecret(observation)) {
+          if (staged.rowCount === 1 && input.dispatchEligible === true && !officialSent && !observationHoldsSecret(observation)) {
             await captureScheduleForward(client,{ accountId:input.accountId,chatType:observation.chatType,chatId:observation.chatId,messageId:observation.canonicalMessageId!,attachmentOrder:observation.attachments?.map((item)=>item.id)??[],externalMonitor:true },forwardingText.get(observation.observationId));
             // Message watch of the Agent tasks: under a SAVEPOINT, so a capture failure never aborts this ingress transaction.
             await captureTaskTriggersSafely(client,{ accountId:input.accountId,chatType:observation.chatType,chatId:observation.chatId,messageId:observation.canonicalMessageId! },{ forceRules:true });
@@ -1729,6 +1740,8 @@ export class ExternalMonitorRepository {
             canonical_message_id,normalized_digest,normalized_payload,status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,'STAGED')`,
           [input.sourceId, input.accountId, input.generation, observation.observationId, input.batchId,
             observation.canonicalMessageId, normalizedDigest, stableJson(observation)]);
+          // A message that first appears in the live tail is a new message too: the send mark applies (the tail starts no triggers).
+          await markOfficialSent(observation);
         } else if (needsProjection) {
           await client.query(`UPDATE external_source_observations SET batch_id=$4,canonical_message_id=$5,
             normalized_digest=$6,normalized_payload=$7::jsonb,status='STAGED',conflict_reason=NULL

@@ -38,9 +38,11 @@ export function createScheduleMessageReader(callTool: (tool: McpToolInputUnion, 
           from: from.toISOString(), to: to.toISOString(), limit: PAGE_LIMIT, ...(selector ?? {}), ...(cursor ? { cursor } : {}),
         } }, context);
         if (output.toolName !== 'query_target_messages_by_time') throw new Error('Unexpected MCP output while reading schedule messages.');
+        // A message that the official LINE send path sent is not a new message (docs/architecture/official-line-control.md, Log).
+        const page = output.messages.filter((message) => message.officialLineSent === undefined);
         const room = NEW_MESSAGES_RUN_MESSAGE_CAP - messages.length;
-        messages.push(...output.messages.slice(0, room));
-        if (output.messages.length > room || (messages.length >= NEW_MESSAGES_RUN_MESSAGE_CAP && output.hasMore)) return { messages, incomplete: true };
+        messages.push(...page.slice(0, room));
+        if (page.length > room || (messages.length >= NEW_MESSAGES_RUN_MESSAGE_CAP && output.hasMore)) return { messages, incomplete: true };
         if (!output.hasMore || !output.nextCursor) break;
         cursor = output.nextCursor;
       }

@@ -19,7 +19,7 @@ function service(overrides: Partial<ConstructorParameters<typeof EnvironmentChec
 describe('AGY environment item', () => {
   it('is listed last, ok with a version when installed, and missing when not', async () => {
     const installed = await service().check();
-    expect(installed.items.map((item) => item.id)).toEqual(['chrome', 'lineExtension', 'lineDesktop', 'nodejs', 'git', 'claude', 'codex', 'agy']);
+    expect(installed.items.map((item) => item.id)).toEqual(['chrome', 'lineExtension', 'lineDesktop', 'virtualCable', 'nodejs', 'git', 'claude', 'codex', 'agy']);
     expect(installed.items.find((item) => item.id === 'agy')).toEqual({ id: 'agy', status: 'ok', version: '1.5.26' });
     const missing = await service({ agyInstall: async () => ({ installed: false }) }).check();
     expect(missing.items.find((item) => item.id === 'agy')?.status).toBe('missing');
@@ -39,7 +39,7 @@ describe('Git for Windows environment item', () => {
   it('is listed after nodejs and before claude, and is ok with a version when bash.exe exists', async () => {
     const runVersion = vi.fn(async (file: string) => (file === GIT_EXE ? 'git version 2.47.1.windows.1' : 'v24.0.0'));
     const result = await service({ isFile: (path) => path === BASH, runVersion }).check();
-    expect(result.items.map((item) => item.id)).toEqual(['chrome', 'lineExtension', 'lineDesktop', 'nodejs', 'git', 'claude', 'codex', 'agy']);
+    expect(result.items.map((item) => item.id)).toEqual(['chrome', 'lineExtension', 'lineDesktop', 'virtualCable', 'nodejs', 'git', 'claude', 'codex', 'agy']);
     expect(result.items.find((item) => item.id === 'git')).toEqual({ id: 'git', status: 'ok', version: '2.47.1.windows.1' });
   });
 

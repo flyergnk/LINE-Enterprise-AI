@@ -1,8 +1,11 @@
 import { isValidCodexModel } from '@line-agent/agent-bridge';
+import { CLAUDE_MODEL_ALIASES, isClaudeModelAlias, type ClaudeModelAlias } from '@line-agent/contracts';
 
 /** `/model` (CliTalkAgent discord_model_command_reply, model.rs normalize_model_for_provider): a chat's model for its Agent provider. */
 export type ModelProvider = 'claude' | 'codex';
-export type ClaudeModelAlias = 'haiku' | 'sonnet' | 'opus';
+export type { ClaudeModelAlias };
+/** The Claude alias list of `/model`, written for the replies: the shared list of the contracts. */
+const CLAUDE_CHOICES = CLAUDE_MODEL_ALIASES.join(' / ');
 
 export type ModelCommand =
   | { action: 'show' }
@@ -31,8 +34,8 @@ export function normalizeModelForProvider(provider: ModelProvider, value: string
   const trimmed = value.trim();
   if (provider === 'claude') {
     const lower = trimmed.toLowerCase();
-    return lower === 'haiku' || lower === 'sonnet' || lower === 'opus'
-      ? { ok: true, model: lower } : { ok: false, error: 'unknown Claude model (use haiku / sonnet / opus / default)' };
+    return isClaudeModelAlias(lower)
+      ? { ok: true, model: lower } : { ok: false, error: `unknown Claude model (use ${CLAUDE_CHOICES} / default)` };
   }
   return isValidCodexModel(trimmed) ? { ok: true, model: trimmed }
     : { ok: false, error: 'invalid Codex model ID (use letters, numbers, . _ : / -; max 128 characters)' };
@@ -43,7 +46,7 @@ export function modelReply(provider: ModelProvider, command: ModelCommand, curre
   const name = provider === 'codex' ? 'Codex' : 'Claude';
   switch (command.action) {
     case 'show': {
-      const choices = provider === 'codex' ? 'Codex model ID（例如 gpt-5.2-codex）' : 'haiku / sonnet / opus';
+      const choices = provider === 'codex' ? 'Codex model ID（例如 gpt-5.2-codex）' : CLAUDE_CHOICES;
       return `🧠 你目前的 ${name} 模型：${current ?? '預設'}\n切換：/model <${choices}>；回預設：/model default`;
     }
     case 'clear': return `🧠 已回到 ${name} 預設模型。下一則訊息起生效。`;

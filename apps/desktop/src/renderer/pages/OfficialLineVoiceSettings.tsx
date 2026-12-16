@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { OFFICIAL_LINE_VOICE_LOCAL_MODELS, OFFICIAL_LINE_VOICE_OPENAI_MODELS, OFFICIAL_LINE_VOICE_ROUTES, OFFICIAL_LINE_VOICE_WHISPER_BACKENDS } from '@line-agent/contracts';
+import { OFFICIAL_LINE_VOICE_CALL_AGENT_MODELS, OFFICIAL_LINE_VOICE_LOCAL_MODELS, OFFICIAL_LINE_VOICE_OPENAI_MODELS, OFFICIAL_LINE_VOICE_ROUTES, OFFICIAL_LINE_VOICE_WHISPER_BACKENDS } from '@line-agent/contracts';
 import type { IpcResult, OfficialLineVoiceDownloadDto, OfficialLineVoiceItem, OfficialLineVoiceSettingName, OfficialLineVoiceSettingsViewDto } from '@line-agent/contracts';
 import type { DesktopApi } from '../../preload/api.js';
 import type { OfficialLineCopyKey } from '../../desktop-official-line-copy.js';
@@ -21,6 +21,9 @@ const DOWNLOAD_POLL_MS = 1000;
 const POLL_FAILURE_LIMIT = 3;
 const BYTES_PER_MB = 1024 * 1024;
 const CANCELLED_CODE = 'voice_download_cancelled';
+/** A playback device name of a virtual audio cable (VB-CABLE). The playback side is named "CABLE Input". */
+const CABLE_DEVICE_PATTERN = /CABLE Input|VB-Audio/i;
+const CABLE_INPUT_PATTERN = /CABLE Input/i;
 const ITEM_TEXT: Record<OfficialLineVoiceItem, OfficialLineCopyKey> = {
   program: 'voiceItemProgram', 'program-cuda': 'voiceItemProgramCuda', small: 'voiceItemSmall', medium: 'voiceItemMedium', 'large-v3-turbo': 'voiceItemLargeV3Turbo',
 };
@@ -100,8 +103,8 @@ export function VoiceSection({ api, text }: { api: DesktopApi; text: Text }) {
       const result = expectType(await api.officialLineControlSetVoiceSetting({ name, value }), 'officialLineControlSetVoiceSetting');
       if (!mounted.current) return;
       if (result.ok) {
-        const { route, answerDelayMs, outputDevice, openaiModel, localModel, ttsVoice, whisperBackend } = result.value;
-        setView((current) => (current ? { ...current, route, answerDelayMs, outputDevice, openaiModel, localModel, ttsVoice, whisperBackend } : current));
+        const { route, answerDelayMs, outputDevice, openaiModel, localModel, ttsVoice, whisperBackend, callAgentModel } = result.value;
+        setView((current) => (current ? { ...current, route, answerDelayMs, outputDevice, openaiModel, localModel, ttsVoice, whisperBackend, callAgentModel } : current));
         setDelayInput(String(Math.round(answerDelayMs / 1000)));
       } else {
         if (result.code === 'official_line_ui_voice_output_is_capture') setMessage({ error: true, text: text('voiceOutputIsCapture') }); else fail(result);
@@ -180,6 +183,17 @@ export function VoiceSection({ api, text }: { api: DesktopApi; text: Text }) {
     if (mounted.current) setPlaying(false);
   };
 
+  // Virtual cable help. It runs only when the list is read, the setting is empty, and a CABLE Input device exists. It runs once per page.
+  const autoCableDone = useRef(false);
+  const autoCableId = view !== null && view.outputDevice === null ? view.devices?.find((device) => CABLE_INPUT_PATTERN.test(device.name))?.id ?? null : null;
+  useEffect(() => {
+    if (autoCableId === null || autoCableDone.current || busy) return;
+    autoCableDone.current = true;
+    void setSetting('outputDevice', autoCableId);
+    // setSetting is a new function at each render; the ref guards the single run.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoCableId, busy]);
+
   if (unavailable) return null;
   if (view === null) {
     return <section className="olc-voice" aria-labelledby={headingId}>
@@ -210,11 +224,22 @@ export function VoiceSection({ api, text }: { api: DesktopApi; text: Text }) {
   const voiceNames = view.voices?.map((voice) => voice.name) ?? [];
   const ttsMissing = view.ttsVoice !== 'default' && !voiceNames.includes(view.ttsVoice);
   const controls = busy || playing;
+  // Devices with the same name get " (2)", " (3)" in list order. Only the shown text changes; the option value stays the device id.
+  const nameSeen = new Map<string, number>();
+  const deviceLabels = new Map<string, string>();
+  for (const device of view.devices ?? []) {
+    const count = (nameSeen.get(device.name) ?? 0) + 1;
+    nameSeen.set(device.name, count);
+    deviceLabels.set(device.id, count > 1 ? `${device.name} (${count})` : device.name);
+  }
+  const cableMissing = view.devices !== null && !view.devices.some((device) => CABLE_DEVICE_PATTERN.test(device.name));
 
   return <section className="olc-voice" aria-labelledby={headingId}>
     <h4 id={headingId}>{text('voiceHeading')}</h4>
     {readError !== null && <div className="error-banner" role="alert">{text('callFailed', { arg0: readError })}
       <button type="button" onClick={() => { void load(); }}>{text('retry')}</button></div>}
+    {view.notReady !== null && <p className="muted" role="status">{view.notReady === 'voice_output_device_invalid' ? text('voiceNotReadyOutput')
+      : view.notReady === 'media_device_unavailable' ? text('voiceNotReadyMedia') : text('voiceNotReadyOther', { arg0: view.notReady })}</p>}
     {message && <div className={message.error ? 'error-banner' : 'muted'} role={message.error ? 'alert' : 'status'}>{message.text}</div>}
     <div role="radiogroup" aria-label={text('voiceRouteLabel')} className="olc-radio-row">
       {OFFICIAL_LINE_VOICE_ROUTES.map((route) => <label key={route} className="olc-check">
@@ -232,21 +257,21 @@ export function VoiceSection({ api, text }: { api: DesktopApi; text: Text }) {
         <select value={view.outputDevice ?? ''} disabled={view.devices === null || controls}
           onChange={(event) => { if (event.target.value !== '' && event.target.value !== view.outputDevice) void setSetting('outputDevice', event.target.value); }}>
           {(view.outputDevice === null || outputUnlisted) && <option value={view.outputDevice ?? ''}>{view.outputDevice === null ? text('voiceOutputNone') : unlistedText}</option>}
-          {view.devices?.map((device) => <option key={device.id} value={device.id}>{device.name}{device.isDefault ? ` ${text('mediaIsDefault')}` : ''}</option>)}
+          {view.devices?.map((device) => <option key={device.id} value={device.id}>{deviceLabels.get(device.id) ?? device.name}{device.isDefault ? ` ${text('mediaIsDefault')}` : ''}</option>)}
         </select>
       </label>
       <button type="button" disabled={view.outputDevice === null || outputMissing || view.outputIsCapture || controls} onClick={() => { void play('test'); }}>{text('voicePlayTest')}</button>
     </div>
     {view.devices === null && <small className="muted">{text('voiceDeviceListFailed')}</small>}
     <p className="muted">{text('voiceOutputWarning')}</p>
+    {cableMissing && <p className="muted">{text('voiceCableMissing')}</p>}
 
     {view.route === 'openai' && <div className="olc-voice-part">
-      <div className="olc-top-row">
+      <div className="olc-top-row olc-key-row">
         <span>{text('voiceKeyLabel')}: <strong>{text(view.hasKey ? 'voiceKeySet' : 'voiceKeyUnset')}</strong></span>
-        <label className="field olc-field">{text('voiceKeyInput')}
-          <input type="password" autoComplete="off" spellCheck={false} value={keyInput} disabled={busy}
-            onChange={(event) => { setKeyInput(event.target.value); }} onKeyDown={(event) => { if (event.key === 'Enter') void saveKey(); }} />
-        </label>
+        <input className="olc-key-input" type="password" autoComplete="off" spellCheck={false} value={keyInput} disabled={busy}
+          placeholder={text('voiceKeyInput')} aria-label={text('voiceKeyInput')}
+          onChange={(event) => { setKeyInput(event.target.value); }} onKeyDown={(event) => { if (event.key === 'Enter') void saveKey(); }} />
         <button type="button" disabled={keyInput === '' || controls} onClick={() => { void saveKey(); }}>{text('voiceKeySave')}</button>
         <button type="button" disabled={!view.hasKey || controls} onClick={() => { void clearKey(); }}>{text('voiceKeyClear')}</button>
       </div>
@@ -308,6 +333,12 @@ export function VoiceSection({ api, text }: { api: DesktopApi; text: Text }) {
         <button type="button" disabled={controls} onClick={() => { void play('listen'); }}>{text('voiceListen')}</button>
       </div>
       {view.voices === null && <small className="muted">{text('voiceVoiceListFailed')}</small>}
+      <label className="field olc-field olc-model-select">{text('voiceCallModel')}
+        <select value={view.callAgentModel} disabled={controls} onChange={(event) => { void setSetting('callAgentModel', event.target.value); }}>
+          {OFFICIAL_LINE_VOICE_CALL_AGENT_MODELS.map((model) => <option key={model} value={model}>{model === 'default' ? text('voiceCallModelDefault') : model}</option>)}
+        </select>
+        <small className="muted">{text('voiceCallModelHelp')}</small>
+      </label>
     </div>}
   </section>;
 }

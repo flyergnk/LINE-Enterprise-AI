@@ -5,7 +5,7 @@ import type { PlaybackHandlers, PlaybackSession } from '../official-line-call/in
 export type OpenPlayback = (sampleRate: number, handlers: PlaybackHandlers) => PlaybackSession;
 
 /** The group of a stage record. The service allows at most 20 records of each group for a call (`voice_trace_limited` names the rest). */
-export type VoiceTraceKind = 'utterance' | 'reply' | 'tts' | 'error' | 'other';
+export type VoiceTraceKind = 'utterance' | 'reply' | 'tts' | 'error' | 'tool' | 'background' | 'other';
 
 export interface VoiceRouteEvents {
   /** One bounded stage record: a fixed code and an optional fixed info (letters, digits and `_ . : -`). It never throws and never carries text or audio. */
@@ -23,6 +23,8 @@ export interface VoiceRouteHandle {
   pushAudio(pcm: Buffer): void;
   /** Stop the route and free its resources. Safe to call more than once. */
   stop(): Promise<void>;
+  /** The call ends on an error: the call job of the route then fails with this code. The first code stays. */
+  noteFailure?(code: string): void;
 }
 
 /** End codes that are a normal end of a call. They give no audit row. */

@@ -12,6 +12,7 @@ import type { CallState, MediaClient, OfficialLineCallTools } from '../official-
 import { MEDIA_STATS_INTERVAL_MS, MEDIA_STATS_PERIODIC_LIMIT, PeakMeter, statCount } from '../official-line-call/media-stats.js';
 import { createCallAgent, CallAgentError, type CallAgent, type CallAgentDeps } from './call-agent.js';
 import { startLocalRoute } from './local-route.js';
+import { WarmCallAgent } from './warm-call-agent.js';
 import { startOpenAiRoute } from './openai-route.js';
 import { NORMAL_END_CODES, type OpenPlayback, type VoiceRouteHandle, type VoiceTraceKind } from './route-types.js';
 import type { VoiceDownloads } from './voice-downloads.js';
@@ -45,6 +46,16 @@ export interface VoiceServiceDeps {
   /** The Primary Admin account id (null when none). */
   accountId(): Promise<string | null>;
   agent: CallAgentDeps;
+  /**
+   * The warm call Agent (the Agent account call): the service keeps one Claude process of the Primary Admin call ready and starts a new one after each call.
+   * Absent: no warm process (the official LINE call has none).
+   */
+  warm?: {
+    agentAccountId(): Promise<string | null>;
+    primaryAdminMid(): Promise<string | null>;
+    /** One stage record outside a call (fixed code, fixed info). */
+    trace(code: string, info?: string): void;
+  };
   /** The current call state of the watcher. */
   currentState(): CallState;
   /** A bounded machine slug of a failure (codes only). */
@@ -100,10 +111,25 @@ export class VoiceService {
   private session: Session | null = null;
   private readonly work = new Set<Promise<void>>();
 
+  private readonly warm: WarmCallAgent | null;
+
   constructor(private readonly deps: VoiceServiceDeps) {
     this.verifyLocalModel();
     this.stopLeftoverWhisper();
+    const { warm, agent } = deps;
+    this.warm = warm && agent.job
+      ? new WarmCallAgent({
+        runner: agent.runner, job: agent.job, provider: agent.provider, account: agent.account,
+        voiceSettings: () => deps.settings.getVoiceSettings(), greeting: () => (deps.greeting ? deps.greeting() : Promise.resolve('')), persona: deps.persona,
+        agentAccountId: warm.agentAccountId, primaryAdminMid: warm.primaryAdminMid, trace: warm.trace,
+      })
+      : null;
+    // The warm process starts with the service (the feature switch is on and the service exists). It starts in the background.
+    this.warm?.start();
   }
+
+  /** A setting that the warm process depends on changed (model, route, provider, greeting, policy): the warm process is replaced. */
+  refreshWarm(): void { this.warm?.refresh(); }
 
   /** One time at the start of the service (no call runs yet): ends a `whisper-server.exe` that an app crash left running. */
   private stopLeftoverWhisper(): void {
@@ -165,6 +191,7 @@ export class VoiceService {
     this.cancelArm(null);
     if (this.session) this.endSession(this.session, 'voice_stopped');
     while (this.work.size > 0) await Promise.allSettled([...this.work]);
+    await this.warm?.stop().catch(() => undefined);
   }
 
   /** The call id of the answer that this service is making (from the answer tool call until the session exists). */
@@ -179,6 +206,28 @@ export class VoiceService {
     if (code === this.lastProblem) return;
     this.lastProblem = code;
     if (code) this.fail(code, error);
+  }
+
+  /** The precondition code of the last check that did not pass; null while the check passes (or has not run). */
+  private notReady: string | null = null;
+
+  /**
+   * Runs the precondition check now with the current voice settings (the settings page reads it). Route off gives null.
+   * A failed read or an exception gives null: it writes no audit row and no stage record, and it does not change the cached code.
+   */
+  async checkReady(): Promise<string | null> {
+    try {
+      const settings = await this.deps.settings.getVoiceSettings();
+      if (settings.route === 'off') return null;
+      return await this.preconditionCode(settings);
+    } catch { return null; }
+  }
+
+  /** Keeps the code for the view and writes one `voice_not_ready` stage record when the code changes. `null` (the check passed) clears it. */
+  private noteNotReady(callId: string, code: string | null): void {
+    if (code === this.notReady) return;
+    this.notReady = code;
+    if (code) this.trace(callId, 'voice_not_ready', slugCode(code).slice(0, 40));
   }
 
   private cancelArm(callId: string | null): void {
@@ -199,7 +248,8 @@ export class VoiceService {
 
   /** A stage record of a session. Each group (utterance, reply, tts, error) gives at most `TRACE_GROUP_LIMIT` rows for a call, then one `voice_trace_limited`. */
   private sessionTrace(session: Session, code: string, info?: string, kind: VoiceTraceKind = 'other'): void {
-    if (session.ended) return;
+    // A result that comes after the end of the call is dropped: this one record is written after the end (it is the end of the sub-agent).
+    if (session.ended && code !== 'voice_agent_background_dropped') return;
     if (kind !== 'other') {
       const count = (session.traceCounts[kind] ?? 0) + 1;
       session.traceCounts[kind] = count;
@@ -269,7 +319,7 @@ export class VoiceService {
     try { first = await this.deps.settings.getVoiceSettings(); }
     catch (error) { this.reportOnce('voice_settings_read_failed', error); return; }
     if (this.lastProblem === 'voice_settings_read_failed') this.lastProblem = null;
-    if (first.route === 'off') { this.trace(callId, 'voice_route_off', 'read:first'); return; }
+    if (first.route === 'off') { this.notReady = null; this.trace(callId, 'voice_route_off', 'read:first'); return; }
     this.trace(callId, 'voice_armed', `route:${first.route}`);
     // The check starts now and runs during the delay. The answer waits for it after the delay.
     if (first.route === 'local') void this.deps.downloads.verify?.(first.localModel)?.catch(() => undefined);
@@ -283,13 +333,15 @@ export class VoiceService {
     let settings: VoiceSettings;
     try { settings = await this.deps.settings.getVoiceSettings(); }
     catch (error) { this.reportOnce('voice_settings_read_failed', error); return; }
-    if (settings.route === 'off') { this.trace(callId, 'voice_route_off', 'read:second'); return; }
+    if (settings.route === 'off') { this.notReady = null; this.trace(callId, 'voice_route_off', 'read:second'); return; }
     if (settings.route === 'local') await this.deps.downloads.verify?.(settings.localModel)?.catch(() => undefined);
     let problem: string | null;
     try { problem = await this.preconditionCode(settings); }
     catch (error) { this.reportOnce('voice_precondition_failed', error); return; }
-    // One audit row for a code, until the code changes or the check passes (a call storm must not fill the audit).
-    this.reportOnce(problem);
+    // The check ran: an exception code of an earlier check ends here.
+    this.reportOnce(null);
+    // A precondition code is a state of the settings or of the computer, not an error: no audit row. One stage record for a code, until the code changes or the check passes.
+    this.noteNotReady(callId, problem);
     if (problem) { this.trace(callId, 'voice_not_configured', slugCode(problem).slice(0, 40)); return; }
     if (abort.signal.aborted || this.stopped) return;
     this.trace(callId, 'voice_calls_answer');
@@ -445,7 +497,12 @@ export class VoiceService {
         if (!apiKey) { startFailed('voice_openai_key_missing'); return; }
         const persona = await this.deps.persona().catch(() => '');
         if (session.ended) return;
-        session.route = startOpenAiRoute({ media: this.deps.media, outputDevice, ...(openPlayback ? { openPlayback } : {}), apiKey, model: settings.openaiModel, persona, ...(greeting ? { greeting } : {}), events });
+        // An Agent account call has a call job provider: the route opens the job and gets the MCP tools. The official LINE call has none (hang_up only).
+        const accountId = this.deps.agent.job ? await this.deps.accountId().catch(() => null) : null;
+        if (session.ended) return;
+        const jobIdentity = accountId && state.chatId ? { accountId, chatId: state.chatId, callId: session.callId } : null;
+        session.route = startOpenAiRoute({ media: this.deps.media, outputDevice, ...(openPlayback ? { openPlayback } : {}), apiKey, model: settings.openaiModel, persona, ...(greeting ? { greeting } : {}), events,
+          ...(this.deps.agent.job && jobIdentity ? { job: this.deps.agent.job, identity: jobIdentity } : {}) });
       } else {
         const programs = await this.whisperPrograms(settings);
         const modelPath = await this.deps.downloads.path(settings.localModel);
@@ -453,8 +510,8 @@ export class VoiceService {
         const accountId = await this.deps.accountId();
         if (!accountId || !state.chatType || !state.chatId) { startFailed('voice_chat_unknown'); return; }
         const persona = await this.deps.persona().catch(() => '');
-        const agent = await createCallAgent(this.deps.agent, { accountId, chatType: state.chatType, chatId: state.chatId, callId: session.callId }, persona, greeting,
-          { trace: (code, info) => this.sessionTrace(session, code, info) });
+        const agent = await createCallAgent(this.warm ? { ...this.deps.agent, warm: this.warm } : this.deps.agent, { accountId, chatType: state.chatType, chatId: state.chatId, callId: session.callId }, persona, greeting,
+          { trace: (code, info, kind) => this.sessionTrace(session, code, info, kind), model: settings.callAgentModel });
         session.agent = agent;
         if (session.ended) { agent.close(); return; }
         const whisper = (this.deps.createWhisper ?? (() => (this.deps.whisperHub ?? appWhisper).acquire()))();
@@ -519,7 +576,7 @@ export class VoiceService {
     const agent = session.agent;
     session.agent = null;
     // The call job of the Agent ends with the real code of an error end (a normal end completes it).
-    if (!normal) agent?.noteFailure?.(code);
+    if (!normal) { agent?.noteFailure?.(code); route?.noteFailure?.(code); }
     const socket = session.socket;
     session.socket = null;
     this.track((async () => {

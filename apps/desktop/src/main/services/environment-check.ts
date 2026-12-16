@@ -10,6 +10,7 @@ import { CHROME_EXTENSION_STORE_URL } from '@line-agent/contracts';
 import { gitBashPath, isSupportedNodeVersion } from '@line-agent/agent-bridge';
 import type { EnvironmentCheckResult, EnvironmentItemId, EnvironmentItemStatus } from '../../environment-check-protocol.js';
 import { refreshProcessPath } from './fresh-path.js';
+import { prepareVirtualCableSetup, spawnVirtualCableSetup } from './virtual-cable-setup.js';
 
 type Item = EnvironmentCheckResult['items'][number];
 type Probe = { status: EnvironmentItemStatus; version?: string | null };
@@ -20,6 +21,10 @@ export const NODEJS_DOWNLOAD_URL = 'https://nodejs.org/';
 export const GIT_DOWNLOAD_URL = 'https://git-scm.com/download/win';
 /** The install page of AGY (Antigravity CLI). The install action opens it; the app runs no AGY installer. */
 export const AGY_INSTALL_URL = 'https://antigravity.google/docs/install';
+/** The download page of VB-CABLE (virtual audio cable). The install action opens it when the package download or a check fails. */
+export const VIRTUAL_CABLE_DOWNLOAD_URL = 'https://vb-audio.com/Cable/';
+/** A playback device name of a virtual audio cable (VB-CABLE). */
+export const VIRTUAL_CABLE_DEVICE_PATTERN = /CABLE Input|VB-Audio/i;
 
 /** PowerShell snippet. It sets $env:Path from the registry (machine, then user). It only reads the registry. */
 const FRESH_PATH_SCRIPT = "$m=(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment' -Name Path).Path; "
@@ -46,11 +51,21 @@ export interface EnvironmentCheckDeps {
   providerStatus(provider: 'claude' | 'codex'): Promise<{ status: 'authenticated' | 'logged_out' | 'not_installed' | 'error' }>;
   /** Install state of AGY from the executable resolver. It starts no AGY process and does not read the AGY login. */
   agyInstall(): Promise<{ installed: boolean; version?: string | null }>;
+  /** Names of the active playback devices (the list of the voice settings). null: the list could not be read. Missing: the item is `unknown`. */
+  playbackDeviceNames?: () => Promise<string[] | null>;
+  /** The route of the call voice service. Missing: the item counts for the attention mark. */
+  voiceRoute?: () => Promise<'off' | 'openai' | 'local'>;
   openExternal(url: string): Promise<void>;
   /** Returns true when the path is an existing file. The default reads the file system. */
   isFile?: (path: string) => boolean;
   /** Starts a visible PowerShell window. The returned process ends when that window closes. */
   spawnVisible?: (script: string) => ChildProcess;
+  /** Folder for the VB-CABLE package. Default: %LOCALAPPDATA%\LineAgentAssistant\voice\vbcable. */
+  virtualCableRoot?: string;
+  /** Downloads, checks, and extracts the VB-CABLE package. Returns the setup path, or null when a step fails. */
+  prepareVirtualCable?: (root: string) => Promise<string | null>;
+  /** Checks the setup hash again and starts the setup in administrator mode. The returned process ends when the setup ends. null: the check failed. */
+  spawnVirtualCableSetup?: (setupPath: string) => Promise<ChildProcess | null>;
   /** Called when a visible install window closes. */
   onChange(): void;
 }
@@ -86,19 +101,25 @@ export function spawnVisiblePowerShell(script: string): ChildProcess {
 
 export class EnvironmentCheckService {
   private readonly running = new Map<EnvironmentItemId, ChildProcess>();
+  /** Items whose package download and checks run now. */
+  private readonly preparing = new Set<EnvironmentItemId>();
   constructor(private readonly deps: EnvironmentCheckDeps) {}
 
   async check(): Promise<EnvironmentCheckResult> {
     await (this.deps.refreshPath ?? refreshProcessPath)().catch(() => undefined);
     const guarded = async (probe: () => Promise<Probe>): Promise<Probe> => { try { return await probe(); } catch { return { status: 'unknown' }; } };
-    const [chrome, lineExtension, lineDesktop, nodejs, git, claude, codex, agy] = await Promise.all([
+    const [chrome, lineExtension, lineDesktop, virtualCable, nodejs, git, claude, codex, agy, route] = await Promise.all([
       guarded(() => this.deps.chrome()), guarded(() => this.deps.lineExtension()), guarded(() => this.deps.lineDesktop()),
+      guarded(() => this.virtualCableProbe()),
       guarded(() => this.nodeProbe()), guarded(() => this.gitProbe()), guarded(() => this.providerProbe('claude')), guarded(() => this.providerProbe('codex')),
       guarded(() => this.agyProbe()),
+      this.readRoute(),
     ]);
     const item = (id: EnvironmentItemId, probe: Probe): Item => ({ id, status: probe.status, version: probe.version?.slice(0, 64) || null });
-    return { items: [item('chrome', chrome), item('lineExtension', lineExtension), item('lineDesktop', lineDesktop),
-      item('nodejs', nodejs), item('git', git), item('claude', claude), item('codex', codex), item('agy', agy)] };
+    // The virtual cable is needed only when the call voice service is on. An unreadable route counts as on.
+    const inactiveItems: EnvironmentItemId[] = route === 'off' ? ['virtualCable'] : [];
+    return { items: [item('chrome', chrome), item('lineExtension', lineExtension), item('lineDesktop', lineDesktop), item('virtualCable', virtualCable),
+      item('nodejs', nodejs), item('git', git), item('claude', claude), item('codex', codex), item('agy', agy)], inactiveItems };
   }
 
   /** Starts the fixed action of the id. Returns false when an install window of the same id is still open. */
@@ -108,12 +129,40 @@ export class EnvironmentCheckService {
     // The same fixed Web Store page that the openChromeExtensionStore action opens.
     if (id === 'lineExtension') { await this.deps.openExternal(CHROME_EXTENSION_STORE_URL); return true; }
     if (id === 'agy') { await this.deps.openExternal(AGY_INSTALL_URL); return true; }
+    if (id === 'virtualCable') return this.installVirtualCable();
     if (this.running.has(id)) return false;
     if (id === 'nodejs' && !await this.wingetAvailable()) { await this.deps.openExternal(NODEJS_DOWNLOAD_URL); return true; }
     if (id === 'git' && !await this.wingetAvailable()) { await this.deps.openExternal(GIT_DOWNLOAD_URL); return true; }
     const script = INSTALL_SCRIPTS[id as keyof typeof INSTALL_SCRIPTS];
     const child = (this.deps.spawnVisible ?? spawnVisiblePowerShell)(script);
     this.running.set(id, child);
+    let done = false;
+    const finish = () => { if (done) return; done = true; this.running.delete(id); this.deps.onChange(); };
+    child.once('exit', finish);
+    child.once('error', finish);
+    return true;
+  }
+
+  /**
+   * Downloads and checks the official VB-CABLE package, then starts its setup in administrator mode.
+   * Returns false while a download or a setup of this item runs. A failed step opens the VB-CABLE web page.
+   * A refused UAC prompt only ends the run.
+   */
+  private async installVirtualCable(): Promise<boolean> {
+    const id: EnvironmentItemId = 'virtualCable';
+    if (this.running.has(id) || this.preparing.has(id)) return false;
+    this.preparing.add(id);
+    let child: ChildProcess | null = null;
+    try {
+      const root = this.deps.virtualCableRoot ?? (process.env.LOCALAPPDATA ? nodePath.join(process.env.LOCALAPPDATA, 'LineAgentAssistant', 'voice', 'vbcable') : null);
+      const setup = root ? await (this.deps.prepareVirtualCable ?? prepareVirtualCableSetup)(root).catch(() => null) : null;
+      // The setup hash is checked again before the start. A mismatch (null) or a spawn error counts as a failed step.
+      if (setup !== null) child = await (this.deps.spawnVirtualCableSetup ?? spawnVirtualCableSetup)(setup).catch(() => null);
+      if (child !== null) this.running.set(id, child);
+    } finally {
+      this.preparing.delete(id);
+    }
+    if (child === null) { await this.deps.openExternal(VIRTUAL_CABLE_DOWNLOAD_URL); return true; }
     let done = false;
     const finish = () => { if (done) return; done = true; this.running.delete(id); this.deps.onChange(); };
     child.once('exit', finish);
@@ -153,6 +202,23 @@ export class EnvironmentCheckService {
   private async agyProbe(): Promise<Probe> {
     const { installed, version } = await this.deps.agyInstall();
     return installed ? { status: 'ok', version: version && version !== 'unknown' ? version : null } : { status: 'missing' };
+  }
+
+  /** The voice route, or null when it is not known after 3 s or the read fails. The timer is cleared when the read ends. */
+  private async readRoute(): Promise<'off' | 'openai' | 'local' | null> {
+    if (!this.deps.voiceRoute) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 3000); });
+    try { return await Promise.race([this.deps.voiceRoute().catch(() => null), limit]); }
+    finally { if (timer) clearTimeout(timer); }
+  }
+
+  /** ok when an active playback device is a virtual audio cable. A failed device list gives `unknown`. */
+  private async virtualCableProbe(): Promise<Probe> {
+    if (!this.deps.playbackDeviceNames) return { status: 'unknown' };
+    const names = await this.deps.playbackDeviceNames();
+    if (names === null) return { status: 'unknown' };
+    return { status: names.some((name) => VIRTUAL_CABLE_DEVICE_PATTERN.test(name)) ? 'ok' : 'missing' };
   }
 
   private async providerProbe(provider: 'claude' | 'codex'): Promise<Probe> {

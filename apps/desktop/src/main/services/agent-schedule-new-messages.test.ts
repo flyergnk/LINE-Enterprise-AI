@@ -22,7 +22,7 @@ const msg = (chatId: string, minute: number, overrides: Partial<ScheduleMessage>
   text: `內容${++counter}`, recalled: false, occurredAt: new Date(Date.UTC(2026, 9, 1, 0, minute)).toISOString(), ...overrides,
 });
 const claim = (task: AgentScheduleNewMessagesTask, overrides: Partial<AgentScheduleClaim> = {}): AgentScheduleClaim => ({
-  runId: 'run-1', scheduleId: SCHEDULE_ID, scheduledFor: SLOT, title: '新訊息', prompt: '', provider: 'claude', recurrence: { kind: 'daily', time: '09:00' }, timezone: 'Asia/Taipei',
+  runId: 'run-1', scheduleId: SCHEDULE_ID, scheduledFor: SLOT, title: '新訊息', prompt: '', provider: 'claude', model: null, recurrence: { kind: 'daily', time: '09:00' }, timezone: 'Asia/Taipei',
   targets: [], task, window: { mode: 'lookback', minutes: 60 }, delivery: { mode: 'primary_admin' }, externalAccountScope: null, previousSubmittedFor: null, ...overrides,
 });
 

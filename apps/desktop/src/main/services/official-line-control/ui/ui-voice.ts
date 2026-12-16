@@ -5,6 +5,7 @@ import {
   OFFICIAL_LINE_VOICE_ANSWER_DELAY_MAX_MS as VOICE_ANSWER_DELAY_MAX_MS, OFFICIAL_LINE_VOICE_ITEMS as VOICE_ITEMS,
   OFFICIAL_LINE_VOICE_LOCAL_MODELS as VOICE_LOCAL_MODELS, OFFICIAL_LINE_VOICE_OPENAI_MODELS as VOICE_OPENAI_MODELS,
   OFFICIAL_LINE_VOICE_ROUTES as VOICE_ROUTES, OFFICIAL_LINE_VOICE_WHISPER_BACKENDS as VOICE_WHISPER_BACKENDS,
+  OFFICIAL_LINE_VOICE_CALL_AGENT_MODELS as VOICE_CALL_AGENT_MODELS,
 } from '@line-agent/contracts';
 import type { SettingChange } from './ui-model.js';
 
@@ -15,7 +16,9 @@ const DEVICE_ID_MAX = 512;
 const DEVICE_NAME_MAX = 1024;
 const VOICE_NAME_MAX = 256;
 const VOICE_CULTURE_MAX = 64;
-const CODE_PATTERN = /^[A-Za-z0-9_:.-]{1,200}$/;
+/** The page read waits at most this long for the readiness check. */
+const READY_CHECK_LIMIT_MS = 3_000;
+const CODE_PATTERN =/^[A-Za-z0-9_:.-]{1,200}$/;
 
 export type VoiceUiItem = typeof VOICE_ITEMS[number];
 
@@ -27,6 +30,7 @@ export interface VoiceUiSettings {
   localModel: typeof VOICE_LOCAL_MODELS[number];
   ttsVoice: string;
   whisperBackend: typeof VOICE_WHISPER_BACKENDS[number];
+  callAgentModel: typeof VOICE_CALL_AGENT_MODELS[number];
 }
 export type VoiceUiSettingName = keyof VoiceUiSettings;
 
@@ -47,6 +51,7 @@ export interface VoiceUiView extends VoiceUiSettings {
   outputIsCapture: boolean;
   voices: Array<{ name: string; culture: string }> | null;
   gpu: { nvidia: boolean; driverOk: boolean; name: string | null; driver: string | null };
+  notReady: string | null;
 }
 
 /** The ports of the voice part. The assembly point builds them from the call repository, the key store, the downloads and the media client. */
@@ -77,6 +82,8 @@ export interface OfficialLineUiVoiceDeps {
   onVoiceChanged?(): void;
   /** True while a call is not `none`. Without it the page cannot refuse a test or a remove during a call. */
   callActive?(): boolean | Promise<boolean>;
+  /** Runs the voice precondition check now; the code of a failed check, or null (passed, route off, failed read, service not running). */
+  checkReady?(): string | null | Promise<string | null>;
 }
 
 type Result<T> = { ok: true; value: T } | { ok: false; code: string; cause?: string };
@@ -187,6 +194,12 @@ export function createVoiceUi(ctx: VoiceUiContext): VoiceUi {
 
   return {
     async getVoiceSettings() {
+      // The readiness check starts first and runs beside the other reads. It has its own limit: not done in 3 s, or failed, gives null.
+      let readyTimer: NodeJS.Timeout | undefined;
+      const readyPromise: Promise<string | null> = Promise.race([
+        Promise.resolve().then(() => voice.checkReady?.() ?? null).catch(() => null),
+        new Promise<null>((resolve) => { readyTimer = setTimeout(() => { resolve(null); }, READY_CHECK_LIMIT_MS); }),
+      ]).finally(() => { clearTimeout(readyTimer); });
       let settings: VoiceUiSettings;
       let hasKey: boolean;
       let downloads: VoiceUiDownload[];
@@ -203,7 +216,8 @@ export function createVoiceUi(ctx: VoiceUiContext): VoiceUi {
           .map((item) => ({ name: item.name, culture: item.culture }))
         : null), () => null);
       const gpu = await (voice.gpu?.() ?? Promise.resolve(null)).catch(() => null) ?? { nvidia: false, driverOk: false, name: null, driver: null };
-      return { ok: true, value: { ...settings, hasKey, downloads, devices, outputIsCapture, voices, gpu } };
+      const notReady = await readyPromise;
+      return { ok: true, value: { ...settings, hasKey, downloads, devices, outputIsCapture, voices, gpu, notReady: notReady !== null && CODE_PATTERN.test(notReady) ? notReady : null } };
     },
 
     async setVoiceSetting(input) {
@@ -256,6 +270,11 @@ export function createVoiceUi(ctx: VoiceUiContext): VoiceUi {
         if (!isOneOf(VOICE_WHISPER_BACKENDS, value)) return failed('official_line_ui_invalid_input');
         if (value === current.whisperBackend) return { ok: true, value: current };
         return write({ whisperBackend: value }, { kind: 'voice_whisper_backend', from: current.whisperBackend, to: value });
+      }
+      if (name === 'callAgentModel') {
+        if (!isOneOf(VOICE_CALL_AGENT_MODELS, value)) return failed('official_line_ui_invalid_input');
+        if (value === current.callAgentModel) return { ok: true, value: current };
+        return write({ callAgentModel: value }, { kind: 'voice_call_model', from: current.callAgentModel, to: value });
       }
       if (name === 'ttsVoice') {
         if (typeof value !== 'string' || value.length === 0) return failed('official_line_ui_invalid_input');

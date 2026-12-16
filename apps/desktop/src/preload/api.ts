@@ -21,6 +21,7 @@ import {
   type TodoPage,
   type TodoSettableStatus,
   type AgentResidentLimits,
+  type ProviderDefaultModels,
   type OutgoingMention,
   type AgentApprovalDecision,
   type AgentExtensionTools,
@@ -174,6 +175,14 @@ export type DesktopApi = {
   /** Limits of the resident Claude processes (Settings > System). A save applies at once. */
   getAgentResidentLimits(): Promise<AgentResidentLimits>;
   setAgentResidentLimits(limits: AgentResidentLimits): Promise<AgentResidentLimits>;
+  /**
+   * The models of a provider. Resolves to `{ type: 'agentProviderModels', models }` or an error result whose code is
+   * `model_list_unavailable`, `model_list_timeout` or `model_list_bad_output`. `refresh` reads the list again.
+   */
+  agentProviderModels?(provider: AgentProvider, refresh: boolean): Promise<IpcResult>;
+  /** The default model of each provider (Settings > Agent accounts). A save applies to the next turn. */
+  getProviderDefaultModels?(): Promise<ProviderDefaultModels>;
+  setProviderDefaultModels?(models: ProviderDefaultModels): Promise<ProviderDefaultModels>;
   /** The global Agent persona (Settings > Assistant). */
   getAgentPersona(): Promise<AgentPersona>;
   setAgentPersona(persona: AgentPersona): Promise<AgentPersona>;
@@ -391,6 +400,8 @@ export type DesktopApi = {
   deleteAgentSchedule(scheduleId: string): Promise<IpcResult>;
   /** Runs a schedule now through the path of a due run. Resolves to `{ type: 'agentScheduleRunNow', runId }` or an error result (`SCHEDULE_NOT_FOUND`, `SCHEDULE_RUN_ACTIVE`, `SCHEDULE_AGENT_NOT_LOGGED_IN`). */
   agentScheduleRunNow?(scheduleId: string): Promise<IpcResult>;
+  /** Writes the display order of the active schedules. `scheduleIds` is the full order of the active tab. Resolves to `{ type: 'agentScheduleReorder' }` or an error result (`SCHEDULE_ORDER_STALE`). */
+  agentScheduleReorder?(scheduleIds: readonly string[]): Promise<IpcResult>;
   listAgentScheduleRuns(scheduleId: string, limit?: number): Promise<AgentScheduleRun[]>;
   /** Chats a schedule can use. read (default): any chat the Agent can read, communities included; delivery: the Agent account's direct, group and room chats. */
   listAgentScheduleTargets(query?: string, limit?: number, purpose?: 'read' | 'delivery'): Promise<AgentScheduleTargetOption[]>;
@@ -518,6 +529,9 @@ export function createDesktopApi(transport: Transport): DesktopApi {
     async setLineSquareReceive(enabled) { const result = await request({ type: 'setLineSquareReceive', enabled }); if (result.type !== 'setLineSquareReceive') throwIpcErrorOrUnexpected(result, 'Unexpected community receive setting response'); return result.enabled; },
     async getAgentResidentLimits() { const result = await request({ type: 'getAgentResidentLimits' }); if (result.type !== 'getAgentResidentLimits') throwIpcErrorOrUnexpected(result, 'Unexpected resident limits response'); return result.limits; },
     async setAgentResidentLimits(limits) { const result = await request({ type: 'setAgentResidentLimits', limits }); if (result.type !== 'setAgentResidentLimits') throwIpcErrorOrUnexpected(result, 'Unexpected resident limits response'); return result.limits; },
+    agentProviderModels: (provider, refresh) => request({ type: 'agentProviderModels', provider, refresh }),
+    async getProviderDefaultModels() { const result = await request({ type: 'getProviderDefaultModels' }); if (result.type !== 'getProviderDefaultModels') throwIpcErrorOrUnexpected(result, 'Unexpected default models response'); return result.models; },
+    async setProviderDefaultModels(models) { const result = await request({ type: 'setProviderDefaultModels', models }); if (result.type !== 'setProviderDefaultModels') throwIpcErrorOrUnexpected(result, 'Unexpected default models response'); return result.models; },
     async setManualUnsendWindow(window) { const result = await request({ type: 'setManualUnsendWindow', window }); if (result.type !== 'setManualUnsendWindow') throwIpcErrorOrUnexpected(result, 'Unexpected unsend setting response'); return result.window; },
     async getAgentPersona() { const result = await request({ type: 'getAgentPersona' }); if (result.type !== 'getAgentPersona') throwIpcErrorOrUnexpected(result, 'Unexpected persona response'); return result.persona; },
     async setAgentPersona(persona) { const result = await request({ type: 'setAgentPersona', persona }); if (result.type !== 'setAgentPersona') throwIpcErrorOrUnexpected(result, 'Unexpected persona response'); return result.persona; },
@@ -756,6 +770,7 @@ export function createDesktopApi(transport: Transport): DesktopApi {
     updateAgentSchedule: (scheduleId, patch) => request({ type: 'updateAgentSchedule', scheduleId, patch }),
     deleteAgentSchedule: (scheduleId) => request({ type: 'deleteAgentSchedule', scheduleId }),
     agentScheduleRunNow: (scheduleId) => request({ type: 'agentScheduleRunNow', scheduleId }),
+    agentScheduleReorder: (scheduleIds) => request({ type: 'agentScheduleReorder', scheduleIds: [...scheduleIds] }),
     async listAgentScheduleTargets(query, limit = 20, purpose = 'read') {
       const result = await request({ type: 'listAgentScheduleTargets', ...(query ? { query } : {}), limit, purpose });
       if (result.type !== 'listAgentScheduleTargets') throw new Error(result.type === 'error' ? result.message : 'Unexpected schedule targets response');

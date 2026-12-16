@@ -26,7 +26,7 @@
 </tr>
 </table>
 
-v1.0.597 · The Agent account can answer 1:1 voice calls (off by default), NVIDIA GPU speech recognition for the local voice route, more stable call audio, and a "Run now" button for schedules. [v1.0.581 → v1.0.597 Release notes](docs/releases/v1.0.597.md) · [v1.0.581](docs/releases/v1.0.581.md)
+v1.1.4 · MCP tools during OpenAI calls, one-click VB-CABLE setup in the environment check, official LINE tools for schedules and tasks, and schedule tabs with drag reorder and per-schedule models. [v1.0.597 → v1.1.4 Release notes](docs/releases/v1.1.4.md) · [v1.0.597](docs/releases/v1.0.597.md)
 
 ## Installation
 

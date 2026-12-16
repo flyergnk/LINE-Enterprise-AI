@@ -6,6 +6,7 @@ import { captureTodoSafely } from './todo-repository.js';
 import { ArchiveInboundEnvelopeSchema, SQUARE_BATCH_MAX_ENVELOPES, type ArchiveInboundEnvelope, TalkInboundEnvelopeSchema, normalizeMentionRanges, ReadReceiptSchema, type ReadReceiptDto, UnsendSchema, type UnsendDto, TalkCursorV1Schema, type MessageContent, type AgentProvider, type ConversationKey, type InboundEnvelope, type JsonValue, type LineWorkerEvent, type McpActiveChat, type McpMessageRecord, type McpTargetSummary, type MessageSearchScope, type MentionRange, type TalkCursorV1Dto } from '@line-agent/contracts';
 import type { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
 import { parseLineStickerDescriptor, type StickerDescriptor } from './sticker-descriptor.js';
+import { OFFICIAL_LINE_SENT_SELECT_SQL, officialLineSentOf, type OfficialLineSentRowData } from './official-line-send-mark.js';
 import { CONVERSATION_TITLE_SQL, MEMBER_NAME_SQL, NAME_RESOLUTION_GROUP_COLUMNS, nameFragments, ownMessageSql, PEER_CONTACT_JOIN, SENDER_CONTACT_JOIN, SENDER_NAME_SQL, upsertLineContacts, type LineContactInput } from './name-resolution.js';
 import { NativeSourceEnvelopeSchema, redactForAgent, type NativeSourceEnvelope, type ContactRelation } from '@line-agent/contracts';
 import { contactRelationOfNativeStatus, nativeStatusOfContactRelation } from './contact-relation.js';
@@ -3191,6 +3192,7 @@ export class MessageRepository {
       recalled_at: Date | null;
       occurred_at: Date;
       occurred_key: string;
+      official_sent: OfficialLineSentRowData | null;
       attachments: McpMessageRecord['attachments'];
     }>(
       `SELECT m.account_id,
@@ -3211,6 +3213,7 @@ export class MessageRepository {
               ${AGENT_TEXT_SQL} AS text_content,
               m.occurred_at,
               to_char(m.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS occurred_key,
+              ${OFFICIAL_LINE_SENT_SELECT_SQL} AS official_sent,
               COALESCE(
                 jsonb_agg(
                   jsonb_build_object(
@@ -3331,6 +3334,7 @@ export class MessageRepository {
         sizeBytes: att.sizeBytes === null || att.sizeBytes === undefined ? null : Number(att.sizeBytes),
         status: att.status,
       })),
+      ...(row.official_sent ? { officialLineSent: officialLineSentOf(row.official_sent) } : {}),
     } }));
   }
 }

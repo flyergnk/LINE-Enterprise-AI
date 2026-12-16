@@ -84,6 +84,8 @@ export class AcpClient {
   private exited = false;
   private exitError?: AcpError;
   private sessionId?: string;
+  /** What the last `session/new` or `session/load` answer says about models: the `models` list (session/set_model) or the `model` config option. */
+  private modelSupport: { modelsList: boolean; configOptionId?: string } = { modelsList: false };
   private agentInfo?: AcpAgentInfo;
   private active?: ActivePrompt | undefined;
   private readonly secrets = new Set<string>();
@@ -176,8 +178,9 @@ export class AcpClient {
     const params = { cwd: options.cwd, mcpServers: options.mcpServers, ...(options.meta ? { _meta: options.meta } : {}) };
     if (options.resumeSessionId && this.agentInfo?.loadSession === true) {
       try {
-        await this.conn().request('session/load', { sessionId: options.resumeSessionId, ...params });
+        const loadedResult = await this.conn().request('session/load', { sessionId: options.resumeSessionId, ...params });
         this.sessionId = options.resumeSessionId;
+        this.readModelSupport(loadedResult);
         return { sessionId: options.resumeSessionId, loaded: true };
       } catch (error) {
         if (error instanceof AcpError && (error.baseCode === 'ACP_AUTH_REQUIRED' || error.baseCode === 'ACP_PROCESS_EXITED')) throw error;
@@ -188,7 +191,34 @@ export class AcpClient {
       throw new AcpError('ACP_PROTOCOL_ERROR', 'session/new returned no sessionId');
     }
     this.sessionId = created.sessionId;
+    this.readModelSupport(created);
     return { sessionId: created.sessionId, loaded: false };
+  }
+
+  private readModelSupport(result: unknown): void {
+    const body = asRecord(result);
+    const models = asRecord(body.models);
+    const options = Array.isArray(body.configOptions) ? body.configOptions : [];
+    const modelOption = options.map(asRecord).find((option) => option.category === 'model' && typeof option.id === 'string');
+    this.modelSupport = {
+      modelsList: Array.isArray(models.availableModels),
+      ...(modelOption && typeof modelOption.id === 'string' ? { configOptionId: modelOption.id } : {}),
+    };
+  }
+
+  /**
+   * Sets the model of the open session. AGY 1.5.31 answers `session/new` with `models.availableModels` (`modelId` values, the IDs of `agy models`)
+   * and `currentModelId`; that is the ACP `session/set_model` shape. An answer with only a `model` config option uses `session/set_config_option`.
+   * The agent decides: a rejected model throws the real ACP error (`ACP_PROTOCOL_ERROR:<rpc code>`).
+   */
+  async setModel(modelId: string): Promise<void> {
+    const sessionId = this.sessionId;
+    if (!sessionId) throw new AcpError('ACP_PROTOCOL_ERROR', 'No open session');
+    if (!this.modelSupport.modelsList && this.modelSupport.configOptionId) {
+      await this.conn().request('session/set_config_option', { sessionId, configId: this.modelSupport.configOptionId, value: modelId });
+      return;
+    }
+    await this.conn().request('session/set_model', { sessionId, modelId });
   }
 
   async prompt(options: AcpPromptOptions): Promise<AcpPromptResult> {
