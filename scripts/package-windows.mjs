@@ -27,7 +27,7 @@ export function verifyUpdateManifest(manifest, version) {
 }
 
 export async function verifyReleaseFiles(root, version) {
-  const setup = path.join(root, `LINE Agent Assistant-${version}-Setup-x64.exe`);
+  const setup = path.join(root, `LINE-Agent-Assistant-${version}-Setup-x64.exe`);
   const zip = path.join(root, `LINE-Agent-Assistant-${version}.zip`);
   const manifest = load(await readFile(path.join(root, 'latest.yml'), 'utf8'));
   verifyUpdateManifest(manifest, version);
@@ -63,7 +63,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (args[0] === 'release') {
     const { version } = JSON.parse(await readFile('apps/desktop/package.json', 'utf8'));
     const names = artifacts.map(file => path.basename(file));
-    for (const name of [`LINE Agent Assistant-${version}-Setup-x64.exe`, `LINE-Agent-Assistant-${version}.zip`]) {
+    for (const name of [`LINE-Agent-Assistant-${version}-Setup-x64.exe`, `LINE-Agent-Assistant-${version}.zip`]) {
       assert.ok(names.includes(name), `Missing release artifact: ${name}`);
     }
     await verifyReleaseFiles('release', version);

@@ -57,7 +57,7 @@ win:
         - x64
   requestedExecutionLevel: asInvoker
 nsis:
-  artifactName: ${productName}-${version}-Setup-${arch}.${ext}
+  artifactName: LINE-Agent-Assistant-${version}-Setup-${arch}.${ext}
   include: build/installer.nsh
   oneClick: false
   perMachine: false

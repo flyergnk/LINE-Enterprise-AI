@@ -20,7 +20,7 @@ test('one x64 release build produces NSIS and ZIP with separate artifact names, 
   assert.equal(packageOptions(['release']).publish, 'never');
   assert.throws(() => packageOptions(['release', '--prepackaged', 'release/win-unpacked']));
   assert.equal(config.win.artifactName, 'LINE-Agent-Assistant-${version}.${ext}');
-  assert.equal(config.nsis.artifactName, '${productName}-${version}-Setup-${arch}.${ext}');
+  assert.equal(config.nsis.artifactName, 'LINE-Agent-Assistant-${version}-Setup-${arch}.${ext}');
   assert.equal(config.afterPack, './scripts/verify-packaged-updater.mjs');
 });
 
@@ -60,7 +60,7 @@ test('release checks compare both archives, both hashes, setup size and the actu
   await mkdir(path.join(cwd, 'resources'), { recursive: true });
   const updater = path.join(cwd, 'resources', 'app-update.yml');
   await writeFile(updater, JSON.stringify({ ...config.publish[0], updaterCacheDirName }));
-  const setup = path.join(root, 'LINE Agent Assistant-1.2.3-Setup-x64.exe');
+  const setup = path.join(root, 'LINE-Agent-Assistant-1.2.3-Setup-x64.exe');
   const zip = path.join(root, 'LINE-Agent-Assistant-1.2.3.zip');
   const sevenZip = await getPath7za();
   const archive = (format, name) => execFileSync(sevenZip, ['a', format, name, 'resources/app-update.yml'], { cwd, windowsHide: true });
