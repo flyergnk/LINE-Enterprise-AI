@@ -26,7 +26,7 @@
 </tr>
 </table>
 
-v1.1.4 · OpenAI 通話可以使用 MCP 工具、環境檢查一鍵安裝 VB-CABLE、排程與任務改用官方 LINE 工具，以及排程分頁、拖曳排序與個別模型。 [v1.0.597 → v1.1.4 版本說明](docs/releases/v1.1.4.md) · [v1.0.597](docs/releases/v1.0.597.md)
+v1.1.8 · 改從官網取得更新（此 repository 將於 2026-12-19 轉為不公開，請在此之前更新）、Node.js／Git／VB-CABLE 的環境安裝清單，以及跟著訊息傳的圖片下載完成後交給 Agent。 [v1.1.4 → v1.1.8 版本說明](docs/releases/v1.1.8.md) · [v1.1.4](docs/releases/v1.1.4.md)
 
 ## 安裝
 

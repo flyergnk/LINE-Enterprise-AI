@@ -53,16 +53,20 @@ export async function registerAttachmentWaits(db: Queryable, jobId: string, atta
 }
 
 /**
- * The open rows whose attachment is settled: `ready`, `expired`, or `failed` with `retry_count >= automaticAttemptLimit` or `retry_after = infinity`
- * (a failed row with retries left stays open). The job status can be anything: the caller decides from the continuation chain. Nothing is marked here.
+ * The open rows whose attachment is settled: `ready`, `expired`, `failed` with `retry_count >= automaticAttemptLimit` or `retry_after = infinity`,
+ * or a queued, downloading or failed row whose `expires_at` is in the past (a failed row with retries left and a future expiry stays open; a row
+ * that expired by time is reported as `expired`). The job status can be anything: the caller decides from the continuation chain. Nothing is marked here.
  * `jobId` and `attachmentId` narrow the list.
+ * The reply context rule `ownedByAutomaticPath` (apps/desktop agent-reply-context.ts) is the exact complement of this rule for system-login rows:
+ * keep both rules in step (the same limit, the same retry_after and expires_at tests).
  */
 export async function listSettledAttachmentWaits(db: Queryable, filter: { jobId?: string; attachmentId?: string } = {}, automaticAttemptLimit = 3): Promise<SettledAttachmentWait[]> {
   const result = await db.query<SettledRow>(
-    `SELECT w.job_id, w.attachment_id, a.status, a.error, a.name, a.kind, a.size_bytes, j.status AS job_status
+    `SELECT w.job_id, w.attachment_id, CASE WHEN a.status IN ('ready', 'expired', 'failed') THEN a.status ELSE 'expired' END AS status, a.error, a.name, a.kind, a.size_bytes, j.status AS job_status
        FROM agent_attachment_waits w JOIN attachments a ON a.attachment_id = w.attachment_id JOIN agent_jobs j ON j.job_id = w.job_id
       WHERE w.handled_at IS NULL
-        AND (a.status IN ('ready', 'expired') OR (a.status = 'failed' AND (a.retry_count >= $3::integer OR a.retry_after = 'infinity'::timestamptz)))
+        AND (a.status IN ('ready', 'expired') OR (a.status = 'failed' AND (a.retry_count >= $3::integer OR a.retry_after = 'infinity'::timestamptz))
+             OR (a.status IN ('queued', 'downloading', 'failed') AND a.expires_at IS NOT NULL AND a.expires_at <= now()))
         AND ($1::uuid IS NULL OR w.job_id = $1::uuid) AND ($2::uuid IS NULL OR w.attachment_id = $2::uuid)
       ORDER BY w.registered_at, w.attachment_id`,
     [filter.jobId ?? null, filter.attachmentId ?? null, automaticAttemptLimit]);

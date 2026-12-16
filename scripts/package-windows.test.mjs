@@ -33,14 +33,14 @@ test('Windows directory smoke has updater settings, NSIS requires the native fil
   await afterPack({ ...event, targets: [] });
   await verifyPackagedUpdater(resources);
   await afterPack(event);
-  await writeFile(path.join(resources, 'app-update.yml'), 'provider: github\nowner: Saxo0213\nrepo: LINEJS\n');
-  await assert.rejects(afterPack(event), /Invalid app-update.yml repo/);
+  await writeFile(path.join(resources, 'app-update.yml'), 'provider: generic\nurl: https://example.invalid/update/\n');
+  await assert.rejects(afterPack(event), /Invalid app-update.yml url/);
 });
 
 test('missing or incorrect updater fields fail closed', () => {
   const valid = { ...config.publish[0], updaterCacheDirName };
   validateUpdater(valid);
-  for (const key of ['provider', 'owner', 'repo', 'updaterCacheDirName']) {
+  for (const key of ['provider', 'url', 'updaterCacheDirName']) {
     for (const invalid of [undefined, 'wrong']) assert.throws(() => validateUpdater({ ...valid, [key]: invalid }), /Invalid app-update.yml/);
   }
 });

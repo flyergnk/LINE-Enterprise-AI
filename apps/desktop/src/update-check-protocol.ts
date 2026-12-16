@@ -3,11 +3,20 @@ import { z } from 'zod';
 /** Dedicated Main/renderer channels for the update check; it carries no LINE data and needs no database. */
 export const UPDATE_CHECK_CHANNEL = 'line-agent:update-check';
 export const UPDATE_CHECK_STATE_CHANNEL = 'line-agent:update-check-state';
-/** The one public repository that both the release check and electron-updater read from. */
-export const UPDATE_REPO_OWNER = 'Saxo0213';
-export const UPDATE_REPO_NAME = 'line-agent-assistant';
-export const UPDATE_RELEASES_URL_PREFIX = `https://github.com/${UPDATE_REPO_OWNER}/${UPDATE_REPO_NAME}/releases/`;
-export const UPDATE_RELEASES_FALLBACK_URL = `${UPDATE_RELEASES_URL_PREFIX}latest`;
+/** The one static folder that both the update check and electron-updater read from. No page links to it. */
+export const UPDATE_BASE_URL = 'https://chat.arch-people.com/update/';
+/** The update info JSON at the top level of the base folder. */
+export const UPDATE_INFO_URL = `${UPDATE_BASE_URL}update.json`;
+/** The tools manifest (Node.js, Git, VB-CABLE install values) in the same folder. The environment check reads it when the user clicks an install button. */
+export const TOOLS_MANIFEST_URL = `${UPDATE_BASE_URL}tools.json`;
+/** The folder of one version (`x.y.z`); it holds latest.yml, the installer and the blockmap. */
+export const updateVersionFolderUrl = (version: string) => `${UPDATE_BASE_URL}${version}/`;
+/** The direct download URL of the installer of one version. */
+export const updateInstallerUrl = (version: string, fileName: string) => `${updateVersionFolderUrl(version)}${encodeURIComponent(fileName)}`;
+/** The User-Agent of every update request (the check and electron-updater); the site closes requests without one. No token or credential. */
+export const UPDATE_USER_AGENT = 'LINE-Agent-Assistant-UpdateCheck';
+/** The site home page. It is the target of the "installed" details. */
+export const UPDATE_SITE_HOME_URL = 'https://chat.arch-people.com/';
 
 export const UpdateCheckStateSchema = z.strictObject({
   enabled: z.boolean(),
@@ -46,5 +55,19 @@ export const UpdateCheckRequestSchema = z.discriminatedUnion('type', [
 export type UpdateCheckRequest = z.infer<typeof UpdateCheckRequestSchema>;
 
 export function isTrustedReleaseUrl(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 2048 && value.startsWith(UPDATE_RELEASES_URL_PREFIX);
+  if (typeof value !== 'string' || value.length > 2048) return false;
+  if (value === UPDATE_SITE_HOME_URL) return true;
+  if (!value.startsWith(UPDATE_BASE_URL)) return false;
+  // Only `<x.y.z>/<plain file name>` under the base is trusted.
+  return /^\d{1,6}\.\d{1,6}\.\d{1,6}\/[A-Za-z0-9](?:[A-Za-z0-9._+-]|%20)*$/.test(value.slice(UPDATE_BASE_URL.length)) && !value.includes('..');
+}
+
+/** True when the URL is a trusted version-folder file URL (not the site home). */
+export function isUpdateFileUrl(value: unknown): value is string {
+  return isTrustedReleaseUrl(value) && value !== UPDATE_SITE_HOME_URL;
+}
+
+/** True for a plain installer file name: no slash, no backslash, no `..`, no URL scheme. */
+export function isInstallerFileName(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 255 && /^[A-Za-z0-9][A-Za-z0-9._ -]*Setup-x64\.exe$/.test(value) && !value.includes('..');
 }

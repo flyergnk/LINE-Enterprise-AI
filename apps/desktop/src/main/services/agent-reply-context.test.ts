@@ -143,7 +143,7 @@ database('reply context of a LINE job (real database)', () => {
     await message('r6', { reply: 'q6' });
     const result = (await resolver()(input('r6')))!;
     expect(result.files).toEqual([]);
-    expect(result.section).toMatch(/\n\[圖片\] photo\.png（12 B）未附上：外部監控來源無法下載（attachmentId: [0-9a-f-]{36}）\n\[影片\] photo\.png（12 B）未附上：下載中（attachmentId: [0-9a-f-]{36}）/);
+    expect(result.section).toMatch(/\n\[圖片\] photo\.png（12 B）未附上：外部監控來源無法下載（attachmentId: [0-9a-f-]{36}）\n\[影片\] photo\.png（12 B） 下載中：下載完成後系統會自動通知你接續處理，不要請對方重傳（attachmentId: [0-9a-f-]{36}）/);
   });
 
   it('skips a file over the size limit', async () => {
@@ -234,14 +234,14 @@ ${expected}`);
     expect(result.section).toContain('[圖片] photo.png（12 B）已附上');
   });
 
-  it('names the state 排隊中 when the download does not finish in the wait', async () => {
+  it('names the state 下載中 when the download does not finish in the wait', async () => {
     {
       await message('w2', { kind: 'image' });
       await attachment('w2', { status: 'queued', name: null });
       await message('r-w2', { reply: 'w2' });
       const result = (await resolver()(input('r-w2')))!;
       expect(result.files).toEqual([]);
-      expect(result.section).toMatch(/\[圖片\]（12 B）未附上：排隊中（attachmentId: [0-9a-f-]{36}）/);
+      expect(result.section).toMatch(/\[圖片\]（12 B） 下載中：下載完成後系統會自動通知你接續處理，不要請對方重傳（attachmentId: [0-9a-f-]{36}）/);
     }
   });
 

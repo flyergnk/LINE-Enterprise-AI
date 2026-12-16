@@ -1,15 +1,16 @@
 import electronUpdater from 'electron-updater';
-import { UPDATE_REPO_NAME, UPDATE_REPO_OWNER } from '../../update-check-protocol.js';
+import { UPDATE_BASE_URL, UPDATE_USER_AGENT } from '../../update-check-protocol.js';
 import type { AppUpdaterLike } from './update-check-service.js';
 
 type ConfigurableUpdater = AppUpdaterLike & {
   allowPrerelease: boolean;
   allowDowngrade: boolean;
-  setFeedURL(options: { provider: 'github'; owner: string; repo: string; releaseType: 'release' }): void;
+  requestHeaders: Record<string, string> | null;
+  setFeedURL(options: { provider: 'generic'; url: string }): void;
 };
 
 /**
- * electron-updater configured for manual download and install. The GitHub feed is set explicitly,
+ * electron-updater configured for manual download and install. The official site feed is set explicitly (the update service sets the version folder before each check),
  * so the updater does not depend on a packaged `app-update.yml`.
  */
 export function configureAppUpdater(updater: ConfigurableUpdater): AppUpdaterLike {
@@ -17,7 +18,9 @@ export function configureAppUpdater(updater: ConfigurableUpdater): AppUpdaterLik
   updater.autoInstallOnAppQuit = false;
   updater.allowPrerelease = false;
   updater.allowDowngrade = false;
-  updater.setFeedURL({ provider: 'github', owner: UPDATE_REPO_OWNER, repo: UPDATE_REPO_NAME, releaseType: 'release' });
+  // The site closes requests without a User-Agent. No token or credential goes into a header.
+  updater.requestHeaders = { 'User-Agent': UPDATE_USER_AGENT };
+  updater.setFeedURL({ provider: 'generic', url: UPDATE_BASE_URL });
   return updater;
 }
 

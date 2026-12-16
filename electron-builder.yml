@@ -17,10 +17,8 @@ electronLanguages:
   - ja
   - ko
 publish:
-  - provider: github
-    owner: Saxo0213
-    repo: line-agent-assistant
-    releaseType: release
+  - provider: generic
+    url: https://chat.arch-people.com/update/
 directories:
   app: apps/desktop
   output: release

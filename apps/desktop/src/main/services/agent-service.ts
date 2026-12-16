@@ -524,6 +524,8 @@ export class AgentService {
    * in the preparation and, without an await in between, immediately before the provider launch: a marked job never launches.
    */
   private readonly cancelledJobs = new Map<string, number>();
+  /** The abort controller of the preparation of a job, keyed by job id. markJobsCancelled aborts it. It is removed at the end of the job. */
+  private readonly jobAborts = new Map<string, AbortController>();
   /**
    * The completion promise of each job that a pump claimed, keyed by job id. It resolves when the execution of that job in the pump ends: the
    * job launched and finished, or it was skipped as cancelled. `resetChat`, `stopChat` and `stopJob` wait for exactly the jobs they stopped with
@@ -1299,10 +1301,18 @@ export class AgentService {
   private markJobsCancelled(jobIds: Iterable<string>): void {
     const now = Date.now();
     for (const [jobId, at] of this.cancelledJobs) if (now - at > 10 * 60_000) this.cancelledJobs.delete(jobId);
-    for (const jobId of jobIds) { this.cancelledJobs.set(jobId, now); this.dropQueuedSends(jobId); }
+    for (const jobId of jobIds) { this.cancelledJobs.set(jobId, now); this.dropQueuedSends(jobId); this.jobAborts.get(jobId)?.abort(); }
   }
 
   private isJobCancelled(jobId: string): boolean { return this.cancelledJobs.has(jobId); }
+
+  /** A signal that aborts when the job is marked cancelled or the service shuts down. The reply context wait reads it. */
+  private jobSignal(jobId: string): AbortSignal {
+    let controller = this.jobAborts.get(jobId);
+    if (!controller) { controller = new AbortController(); this.jobAborts.set(jobId, controller); }
+    if (this.isJobCancelled(jobId) || this.shuttingDown) controller.abort();
+    return AbortSignal.any([controller.signal, this.shutdownAbortController.signal]);
+  }
 
   /** The pump claimed the job: its completion promise starts. */
   private registerJobCompletion(jobId: string): void {
@@ -2438,7 +2448,7 @@ ${scheduleContext}` : request.prompt;
           const turnRun = turnContextFor(sessionIsNew);
           try {
             const reply = await this.resolveReplyContext({ jobId: job.jobId, accountId: job.accountId, chatType: job.chatType, chatId: job.chatId,
-              messageId: job.sourceMessageId, workspacePath: plan.workspacePath, provider: job.provider,
+              messageId: job.sourceMessageId, workspacePath: plan.workspacePath, provider: job.provider, signal: this.jobSignal(job.jobId),
               ...(turnRun ? { turn: turnRun } : {}),
               ...(!turnRun && this.turnMessagesByJob.has(job.jobId) ? { turnMessageIds: this.turnMessagesByJob.get(job.jobId)! } : {}) });
             if (reply) {
@@ -2612,7 +2622,7 @@ ${scheduleContext}` : request.prompt;
           if (this.resolveReplyContext && job.accountId && job.chatType && job.chatId && job.sourceMessageId) {
             const turn = { ...turnContextFor(sessionIsNew)!, ...(replan ? { includeText: false } : {}) };
             reply = await this.resolveReplyContext({ jobId: job.jobId, accountId: job.accountId, chatType: job.chatType, chatId: job.chatId,
-              messageId: job.sourceMessageId, workspacePath: plan.workspacePath, provider: job.provider, turn });
+              messageId: job.sourceMessageId, workspacePath: plan.workspacePath, provider: job.provider, turn, signal: this.jobSignal(job.jobId) });
             if (reply && reply.files.length > 0) replyFilesWorkspace = plan.workspacePath;
             if (reply?.pendingAttachmentIds && reply.pendingAttachmentIds.length > 0) await this.registerAttachmentWaits(job.jobId, reply.pendingAttachmentIds);
           }
@@ -3008,6 +3018,7 @@ ${scheduleContext}` : request.prompt;
         // global slot until any deadline-triggered cancellation confirms exit.
         this.activeJobs.delete(id);
         this.cancelledJobs.delete(job.jobId);
+        this.jobAborts.delete(job.jobId);
         // The execution of this job ended (launched and finished, or skipped as cancelled): whoever stopped it can go on.
         this.completeJob(job.jobId);
         const accountCount = (this.activeAccountSlots.get(slotOf(key)) ?? 1) - 1;

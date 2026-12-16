@@ -28,8 +28,8 @@ export const ENGLISH_UPDATE_COPY = {
   downloading: 'Downloading…',
   restarting: 'Restarting to finish the update…',
   updateFailed: 'Update failed',
-  openDownloadPage: 'Open download page',
-  devNote: 'Auto install is unavailable in development; the download page opens instead.',
+  openDownloadPage: 'Download installer',
+  devNote: 'Auto install is unavailable in development; the installer download starts instead.',
 } as const;
 export type UpdateCopyKey = keyof typeof ENGLISH_UPDATE_COPY;
 type UpdateCopy = Record<UpdateCopyKey, string>;
@@ -61,8 +61,8 @@ export const TRADITIONAL_CHINESE_UPDATE_COPY: UpdateCopy = {
   downloading: '下載中…',
   restarting: '正在重新啟動以完成更新…',
   updateFailed: '更新失敗',
-  openDownloadPage: '開啟下載頁',
-  devNote: '開發模式無法自動安裝，將改為開啟下載頁。',
+  openDownloadPage: '下載安裝程式',
+  devNote: '開發模式無法自動安裝，將改為下載安裝程式。',
 };
 
 export const JAPANESE_UPDATE_COPY: UpdateCopy = {
@@ -92,8 +92,8 @@ export const JAPANESE_UPDATE_COPY: UpdateCopy = {
   downloading: 'ダウンロード中…',
   restarting: '更新を完了するため再起動しています…',
   updateFailed: '更新に失敗しました',
-  openDownloadPage: 'ダウンロードページを開く',
-  devNote: '開発モードでは自動インストールできないため、ダウンロードページを開きます。',
+  openDownloadPage: 'インストーラーをダウンロード',
+  devNote: '開発モードでは自動インストールできないため、インストーラーのダウンロードを開始します。',
 };
 
 export const KOREAN_UPDATE_COPY: UpdateCopy = {
@@ -123,8 +123,8 @@ export const KOREAN_UPDATE_COPY: UpdateCopy = {
   downloading: '다운로드 중…',
   restarting: '업데이트를 마치기 위해 다시 시작하는 중…',
   updateFailed: '업데이트 실패',
-  openDownloadPage: '다운로드 페이지 열기',
-  devNote: '개발 모드에서는 자동 설치를 할 수 없어 다운로드 페이지를 엽니다.',
+  openDownloadPage: '설치 프로그램 다운로드',
+  devNote: '개발 모드에서는 자동 설치를 할 수 없어 설치 프로그램 다운로드를 시작합니다.',
 };
 
 export function updateTextFor(locale: Locale, key: UpdateCopyKey, values?: Record<string, unknown>): string {

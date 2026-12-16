@@ -1953,7 +1953,7 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
     (diagnostic, jobId) => options.audit?.failure(diagnostic, { ...(jobId ? { jobId } : {}) }),
     (chat) => resolveEffectivePersona(settings, chat).then((persona) => persona.description),
     // attachmentService is created below; the resolver reads it only when a LINE reply job runs.
-    createReplyContextResolver({ database: options.pool, attachments: { resolveReadyPath: (attachmentId) => attachmentService.resolveReadyPath(attachmentId),
+    createReplyContextResolver({ database: options.pool, attemptLimit: () => runtimeSettings.get('conversationSettings').attachmentAutoAttemptLimit, attachments: { resolveReadyPath: (attachmentId) => attachmentService.resolveReadyPath(attachmentId),
       downloadById: (attachmentId, signal) => attachmentService.downloadById(attachmentId, signal) } }),
     { accountSources, failover, scheduleResident: { plan: (sourceRequestId) => agentSchedules.residentPlan(sourceRequestId) }, attachmentAutoAttemptLimit: () => runtimeSettings.get('conversationSettings').attachmentAutoAttemptLimit, tasks: new AgentTaskRepository(options.pool), ...(options.agentUpgradeNotice ? { upgradeNotice: options.agentUpgradeNotice } : {}), residentTurnTimeoutMs: agentRuntime.turnTimeoutSeconds * 1000, residentStallMs: agentRuntime.turnStallSeconds * 1000,
       // The model of a schedule job (read when the job starts) and the default model of each provider (Settings → Agent accounts).
@@ -2117,7 +2117,14 @@ async function createConnectedFacadeInternal(options: ConnectedFacadeOptions, st
               : record.code === 'LOCAL_CACHE_KEY_MISSING' ? 'authentication_required' : 'invalid_input' } });
       },
     };
-  })());
+  })(),
+  // One audit row for each failed worker download attempt: the real error code is in the detail (code:<code>), the stage is the attempt stage.
+  (record) => {
+    if (runtime.isClosing()) return;
+    options.audit?.failure({ operation: 'downloadAttachment', stage: record.stage, category: 'unknown', recovery: 'retry', outcome: 'failed',
+      detail: `code:${record.code}` },
+    { accountId: record.accountId, requestId: record.attachmentId, initiator: 'system' }, 'ATTACHMENT_DOWNLOAD_OPERATION_FAILED', 'worker_operation_error');
+  });
   stopAttachmentService = onceCleanup(() => attachmentService.shutdown());
   startupCleanup.add(stopAttachmentService);
   stopAttachmentStorageService = onceCleanup(() => attachmentStorageService.shutdown());

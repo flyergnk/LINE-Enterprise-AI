@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { IMAGE_EXTENSION_BY_MIME, type AttachmentBlockReason, type SafeDiagnostic } from '@line-agent/contracts';
+import { IMAGE_EXTENSION_BY_MIME, safeErrorCode, type AttachmentBlockReason, type SafeDiagnostic } from '@line-agent/contracts';
 import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { createReadStream } from 'node:fs';
 import { lstat, readdir, realpath, rm, stat } from 'node:fs/promises';
@@ -72,6 +72,14 @@ function localCandidateNames(name: string): string[] {
   const names = [name];
   for (let n = 1; n <= LOCAL_RECOVERY_MAX_DUPLICATE; n += 1) names.push(`${base} (${n})${ext}`);
   return names;
+}
+
+/** One failed worker download attempt: the stage of the attempt and the real error code (safe slug). */
+export interface AttachmentAttemptFailure {
+  readonly attachmentId: string;
+  readonly accountId: string;
+  readonly stage: SafeDiagnostic['stage'];
+  readonly code: string;
 }
 
 /** The Primary Admin download bridge, as the attachment service uses it. */
@@ -175,8 +183,17 @@ export class AttachmentService {
     private readonly onPrimaryReady?: (key: import('@line-agent/contracts').WritableConversationKey, attachmentId: string) => void | Promise<void>,
     private readonly bridge?: ExternalBridgeDownloads,
     private readonly localRecovery?: LocalDownloadsRecovery,
-    private readonly officialCache?: OfficialCacheCollection) {
+    private readonly officialCache?: OfficialCacheCollection,
+    /** One call for each failed worker download attempt (system login). It holds the stage and the real error code. It never changes retries. */
+    private readonly onAttemptFailed?: (record: AttachmentAttemptFailure) => void) {
     void maxConcurrent;
+  }
+
+  /** Reports one failed worker download attempt. The code is kept only when it is a safe slug (no space, at most 120 characters); else it is UNKNOWN. It never throws. */
+  private reportAttemptFailed(attachmentId: string, accountId: string, stage: SafeDiagnostic['stage'], rawCode: string): void {
+    if (this.closed) return;
+    const code = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$/.test(rawCode) && !/\s/.test(rawCode) ? rawCode : 'UNKNOWN';
+    try { this.onAttemptFailed?.({ attachmentId, accountId, stage, code }); } catch { /* Audit must not change attachment handling. */ }
   }
 
   /** The running local official cache collections (priority runs and sweep runs). A run never rejects. */
@@ -1041,6 +1058,7 @@ export class AttachmentService {
         || result.accountId !== attachment.accountId || result.chatType !== attachment.chatType
         || result.chatId !== attachment.chatId) {
         this.reportFailure('response', undefined, identity);
+        this.reportAttemptFailed(attachmentId, attachment.accountId, 'response', 'MISMATCHED_WORKER_RESULT');
         await this.messages.markAttachmentFailed(attempt, 'Mismatched worker attachment result', this.automaticAttemptLimit);
         this.notifyChanged(attachmentId); return false;
       }
@@ -1059,7 +1077,10 @@ export class AttachmentService {
         return ready;
       }
       if (result.status === 'expired') await this.messages.markAttachmentExpired(attempt, result.error);
-      else await this.messages.markAttachmentFailed(attempt, result.error, this.automaticAttemptLimit);
+      else {
+        this.reportAttemptFailed(attachmentId, attachment.accountId, 'download', result.error);
+        await this.messages.markAttachmentFailed(attempt, result.error, this.automaticAttemptLimit);
+      }
       if (result.serverErrorCode) {
         try { this.onServerRejection?.(result); } catch { /* Diagnostics cannot change attachment state. */ }
       }
@@ -1071,7 +1092,12 @@ export class AttachmentService {
       if (this.closed) return false;
       if (!dispatched) await this.messages.cancelAttachmentDownloadBeforeDispatch(attempt, attachment).catch(() => false);
       else if (signal.aborted) await this.messages.cancelAttachmentDownload(attempt, this.automaticAttemptLimit).catch(() => false);
-      else await this.messages.markAttachmentFailed(attempt, 'ATTACHMENT_ATTEMPT_FAILED', this.automaticAttemptLimit);
+      else {
+        // The row keeps the fixed code. The audit row also holds the safe cause code of the error, when there is one.
+        const cause = safeErrorCode(error);
+        this.reportAttemptFailed(attachmentId, attachment.accountId, stage, cause ? `ATTACHMENT_ATTEMPT_FAILED:${cause}` : 'ATTACHMENT_ATTEMPT_FAILED');
+        await this.messages.markAttachmentFailed(attempt, 'ATTACHMENT_ATTEMPT_FAILED', this.automaticAttemptLimit);
+      }
       this.notifyChanged(attachmentId);
       return false;
     } finally {

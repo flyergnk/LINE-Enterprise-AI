@@ -10,7 +10,9 @@ import { CHROME_EXTENSION_STORE_URL } from '@line-agent/contracts';
 import { gitBashPath, isSupportedNodeVersion } from '@line-agent/agent-bridge';
 import type { EnvironmentCheckResult, EnvironmentItemId, EnvironmentItemStatus } from '../../environment-check-protocol.js';
 import { refreshProcessPath } from './fresh-path.js';
-import { prepareVirtualCableSetup, spawnVirtualCableSetup } from './virtual-cable-setup.js';
+import { BUILT_IN_VIRTUAL_CABLE_PACK, prepareVirtualCableSetup, spawnVirtualCableSetup } from './virtual-cable-setup.js';
+import { readToolsManifest } from './tools-manifest.js';
+import type { ManifestFetch, ToolsManifest, VirtualCablePack } from './tools-manifest.js';
 
 type Item = EnvironmentCheckResult['items'][number];
 type Probe = { status: EnvironmentItemStatus; version?: string | null };
@@ -39,7 +41,16 @@ export const INSTALL_SCRIPTS = {
   codex: `Write-Host '正在安裝 Codex CLI（npm.cmd install -g @openai/codex），完成後請關閉此視窗。'; ${FRESH_PATH_SCRIPT}; npm.cmd install -g @openai/codex`,
 } as const;
 
+/** The fixed winget script with the checked version. The version has only digits and dots (checked by the manifest reader). */
+export function versionedInstallScript(id: 'nodejs' | 'git', version: string): string {
+  return `${INSTALL_SCRIPTS[id]} --version ${version}`;
+}
+
 export interface EnvironmentCheckDeps {
+  /** Reads the tools manifest at the time of an install click. Missing: the built-in values apply. */
+  fetchManifest?: ManifestFetch;
+  /** Receives a reason code when the manifest read or an item check fails. It shows no error. */
+  onManifestDiagnostic?: (reason: string) => void;
   /** Environment for child processes. PATH is read at each call, after the fresh PATH was set. */
   env?: NodeJS.ProcessEnv;
   refreshPath?: () => Promise<unknown>;
@@ -63,9 +74,9 @@ export interface EnvironmentCheckDeps {
   /** Folder for the VB-CABLE package. Default: %LOCALAPPDATA%\LineAgentAssistant\voice\vbcable. */
   virtualCableRoot?: string;
   /** Downloads, checks, and extracts the VB-CABLE package. Returns the setup path, or null when a step fails. */
-  prepareVirtualCable?: (root: string) => Promise<string | null>;
-  /** Checks the setup hash again and starts the setup in administrator mode. The returned process ends when the setup ends. null: the check failed. */
-  spawnVirtualCableSetup?: (setupPath: string) => Promise<ChildProcess | null>;
+  prepareVirtualCable?: (root: string, pack: VirtualCablePack) => Promise<string | null>;
+  /** Checks the setup hash again (same hash as the prepare step) and starts the setup in administrator mode. The returned process ends when the setup ends. null: the check failed. */
+  spawnVirtualCableSetup?: (setupPath: string, setupSha256: string) => Promise<ChildProcess | null>;
   /** Called when a visible install window closes. */
   onChange(): void;
 }
@@ -130,10 +141,21 @@ export class EnvironmentCheckService {
     if (id === 'lineExtension') { await this.deps.openExternal(CHROME_EXTENSION_STORE_URL); return true; }
     if (id === 'agy') { await this.deps.openExternal(AGY_INSTALL_URL); return true; }
     if (id === 'virtualCable') return this.installVirtualCable();
-    if (this.running.has(id)) return false;
-    if (id === 'nodejs' && !await this.wingetAvailable()) { await this.deps.openExternal(NODEJS_DOWNLOAD_URL); return true; }
-    if (id === 'git' && !await this.wingetAvailable()) { await this.deps.openExternal(GIT_DOWNLOAD_URL); return true; }
-    const script = INSTALL_SCRIPTS[id as keyof typeof INSTALL_SCRIPTS];
+    if (this.running.has(id) || this.preparing.has(id)) return false;
+    let script: string = INSTALL_SCRIPTS[id as keyof typeof INSTALL_SCRIPTS];
+    if (id === 'nodejs' || id === 'git') {
+      this.preparing.add(id);
+      try {
+        const plan = (await this.readManifest())[id];
+        if (!await this.wingetAvailable()) {
+          await this.deps.openExternal(plan?.downloadUrl ?? (id === 'nodejs' ? NODEJS_DOWNLOAD_URL : GIT_DOWNLOAD_URL));
+          return true;
+        }
+        if (plan) script = versionedInstallScript(id, plan.version);
+      } finally {
+        this.preparing.delete(id);
+      }
+    }
     const child = (this.deps.spawnVisible ?? spawnVisiblePowerShell)(script);
     this.running.set(id, child);
     let done = false;
@@ -145,7 +167,8 @@ export class EnvironmentCheckService {
 
   /**
    * Downloads and checks the official VB-CABLE package, then starts its setup in administrator mode.
-   * Returns false while a download or a setup of this item runs. A failed step opens the VB-CABLE web page.
+   * Returns false while a download or a setup of this item runs. A failed manifest pack is followed by one try of the built-in pack.
+   * When all packs fail, the VB-CABLE web page opens.
    * A refused UAC prompt only ends the run.
    */
   private async installVirtualCable(): Promise<boolean> {
@@ -155,10 +178,18 @@ export class EnvironmentCheckService {
     let child: ChildProcess | null = null;
     try {
       const root = this.deps.virtualCableRoot ?? (process.env.LOCALAPPDATA ? nodePath.join(process.env.LOCALAPPDATA, 'LineAgentAssistant', 'voice', 'vbcable') : null);
-      const setup = root ? await (this.deps.prepareVirtualCable ?? prepareVirtualCableSetup)(root).catch(() => null) : null;
-      // The setup hash is checked again before the start. A mismatch (null) or a spawn error counts as a failed step.
-      if (setup !== null) child = await (this.deps.spawnVirtualCableSetup ?? spawnVirtualCableSetup)(setup).catch(() => null);
-      if (child !== null) this.running.set(id, child);
+      const manifestPack = (await this.readManifest()).vbcable;
+      // A manifest pack that differs from the built-in pack is tried first. If it fails, the built-in pack is tried once.
+      const packs = manifestPack && manifestPack.url + manifestPack.sha256 + manifestPack.setupSha256 + manifestPack.size
+        !== BUILT_IN_VIRTUAL_CABLE_PACK.url + BUILT_IN_VIRTUAL_CABLE_PACK.sha256 + BUILT_IN_VIRTUAL_CABLE_PACK.setupSha256 + BUILT_IN_VIRTUAL_CABLE_PACK.size
+        ? [manifestPack, BUILT_IN_VIRTUAL_CABLE_PACK] : [BUILT_IN_VIRTUAL_CABLE_PACK];
+      for (const pack of packs) {
+        const setup = root ? await (this.deps.prepareVirtualCable ?? prepareVirtualCableSetup)(root, pack).catch(() => null) : null;
+        // The setup hash is checked again before the start, with the same hash as the prepare step. A mismatch (null) or a spawn error counts as a failed step.
+        if (setup !== null) child = await (this.deps.spawnVirtualCableSetup ?? spawnVirtualCableSetup)(setup, pack.setupSha256).catch(() => null);
+        if (child !== null) { this.running.set(id, child); break; }
+        if (!root) break;
+      }
     } finally {
       this.preparing.delete(id);
     }
@@ -168,6 +199,16 @@ export class EnvironmentCheckService {
     child.once('exit', finish);
     child.once('error', finish);
     return true;
+  }
+
+  /** The checked manifest items. Never throws. Failures only go to the diagnostic callback. No fetch: an empty manifest. */
+  private async readManifest(): Promise<ToolsManifest> {
+    if (!this.deps.fetchManifest) return {};
+    try {
+      const { manifest, reasons } = await readToolsManifest(this.deps.fetchManifest);
+      for (const reason of reasons) this.deps.onManifestDiagnostic?.(reason);
+      return manifest;
+    } catch { return {}; }
   }
 
   private get env(): NodeJS.ProcessEnv { return this.deps.env ?? process.env; }

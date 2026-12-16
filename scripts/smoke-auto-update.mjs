@@ -18,16 +18,16 @@ const semver = updaterRequire('semver');
 const packageJson = JSON.parse(await readFile(path.join(repositoryRoot, 'apps/desktop/package.json'), 'utf8'));
 const productName = packageJson.build?.productName ?? 'LINE Agent Assistant';
 const updateProtocol = await readFile(path.join(repositoryRoot, 'apps/desktop/src/update-check-protocol.ts'), 'utf8');
-const repositoryOwner = updateProtocol.match(/UPDATE_REPO_OWNER\s*=\s*'([^']+)'/)?.[1];
-const repositoryName = updateProtocol.match(/UPDATE_REPO_NAME\s*=\s*'([^']+)'/)?.[1];
-assert.ok(repositoryOwner && repositoryName, 'Could not read the application update repository constants');
+const updateBaseUrl = updateProtocol.match(/UPDATE_BASE_URL\s*=\s*'([^']+)'/)?.[1];
+const updateUserAgent = updateProtocol.match(/UPDATE_USER_AGENT\s*=\s*'([^']+)'/)?.[1];
+assert.ok(updateBaseUrl && updateBaseUrl.endsWith('/') && updateUserAgent, 'Could not read the application update constants');
 
 function argumentsFrom(argv) {
   const values = { configDir: path.join(repositoryRoot, 'release/win-unpacked/resources'),
-    releaseDir: path.join(repositoryRoot, 'release'), github: false, currentVersion: null };
+    releaseDir: path.join(repositoryRoot, 'release'), remote: false, currentVersion: null };
   for (let index = 0; index < argv.length; index++) {
     const argument = argv[index];
-    if (argument === '--github') values.github = true;
+    if (argument === '--remote') values.remote = true;
     else if (argument === '--config-dir' || argument === '--release-dir' || argument === '--current-version') {
       const value = argv[++index];
       assert.ok(value && !value.startsWith('--'), `Missing value for ${argument}`);
@@ -35,7 +35,7 @@ function argumentsFrom(argv) {
       else if (argument === '--release-dir') values.releaseDir = path.resolve(value);
       else values.currentVersion = value;
     } else if (argument === '--help' || argument === '-h') {
-      process.stdout.write('Usage: node scripts/smoke-auto-update.mjs [--config-dir <resources-dir>] [--release-dir <release-dir>] [--current-version <version>] [--github]\n');
+      process.stdout.write('Usage: node scripts/smoke-auto-update.mjs [--config-dir <resources-dir>] [--release-dir <release-dir>] [--current-version <version>] [--remote]\n');
       process.exit(0);
     } else {
       throw new Error(`Unknown argument: ${argument}`);
@@ -127,7 +127,7 @@ function waitForChild(child, timeoutMs) {
   });
 }
 
-function electronHelper({ appConfigPath, cacheDir, userDataDir, currentVersion, updaterEntryPath, executorPath }) {
+function electronHelper({ appConfigPath, cacheDir, userDataDir, currentVersion, updaterEntryPath, executorPath, userAgent }) {
   return `const { app } = require('electron');
 const path = require('node:path');
 app.setPath('userData', ${JSON.stringify(userDataDir)});
@@ -155,6 +155,7 @@ updater.autoInstallOnAppQuit = false;
 updater.disableDifferentialDownload = true;
 updater.allowPrerelease = false;
 updater.allowDowngrade = false;
+updater.requestHeaders = { 'User-Agent': ${JSON.stringify(userAgent)} };
 updater.logger = { info() {}, warn() {}, error() {} };
 app.whenReady().then(async () => {
   try {
@@ -187,7 +188,8 @@ async function run() {
   const configPath = path.join(options.configDir, 'app-update.yml');
   // Read the real packaged config first. A missing file intentionally surfaces ENOENT for reproduction.
   const packagedConfig = load(await readFile(configPath, 'utf8'));
-  assert.equal(packagedConfig.provider, 'github', 'Packaged app-update.yml must use the GitHub provider');
+  assert.equal(packagedConfig.provider, 'generic', 'Packaged app-update.yml must use the generic provider');
+  assert.equal(packagedConfig.url, updateBaseUrl, 'Packaged app-update.yml must point at the official update base URL');
   assert.ok(typeof packagedConfig.updaterCacheDirName === 'string' && packagedConfig.updaterCacheDirName.length > 0,
     'Packaged app-update.yml has no updater cache directory name');
 
@@ -195,12 +197,24 @@ async function run() {
   let metadata;
   let installerPath = null;
   let sourceUrl = null;
-  if (options.github) {
-    const metadataUrl = `https://github.com/${repositoryOwner}/${repositoryName}/releases/latest/download/latest.yml`;
-    const response = await fetch(metadataUrl, { signal: AbortSignal.timeout(30_000) });
-    assert.ok(response.ok, `Could not read latest GitHub update metadata: HTTP ${response.status}`);
+  let remoteFeedUrl = null;
+  if (options.remote) {
+    const headers = { 'User-Agent': updateUserAgent };
+    const infoUrl = `${updateBaseUrl}update.json`;
+    const infoResponse = await fetch(infoUrl, { headers, signal: AbortSignal.timeout(30_000) });
+    assert.ok(infoResponse.ok, `Could not read update.json: HTTP ${infoResponse.status}`);
+    const info = await infoResponse.json();
+    assert.match(String(info?.version), /^\d+\.\d+\.\d+$/, 'update.json has no x.y.z version');
+    assert.ok(typeof info.installer === 'string' && /^[^/\\:]+Setup-x64\.exe$/.test(info.installer) && !info.installer.includes('..'),
+      'update.json has no plain installer file name');
+    remoteFeedUrl = `${updateBaseUrl}${info.version}/`;
+    const metadataUrl = `${remoteFeedUrl}latest.yml`;
+    const response = await fetch(metadataUrl, { headers, signal: AbortSignal.timeout(30_000) });
+    assert.ok(response.ok, `Could not read ${metadataUrl}: HTTP ${response.status}`);
     manifestText = await response.text();
     metadata = installerRecord(load(manifestText));
+    assert.equal(metadata.version, info.version, 'latest.yml version differs from update.json');
+    assert.equal(metadata.name, info.installer, 'latest.yml installer name differs from update.json');
     sourceUrl = metadataUrl;
   } else {
     manifestText = await readFile(path.join(options.releaseDir, 'latest.yml'), 'utf8');
@@ -236,9 +250,8 @@ async function run() {
   let child;
   try {
     let config;
-    if (options.github) {
-      config = { provider: 'github', owner: repositoryOwner, repo: repositoryName,
-        releaseType: 'release', updaterCacheDirName: packagedConfig.updaterCacheDirName };
+    if (options.remote) {
+      config = { provider: 'generic', url: remoteFeedUrl, updaterCacheDirName: packagedConfig.updaterCacheDirName };
     } else {
       server = createLocalFeed(manifestText, metadata.name, installerPath);
       server.listen(0, '127.0.0.1');
@@ -251,7 +264,7 @@ async function run() {
     await writeFile(appConfigPath, dump(config), 'utf8');
     await writeFile(path.join(appRoot, 'package.json'), JSON.stringify({ name: 'auto-update-smoke', main: 'main.cjs' }), 'utf8');
     await writeFile(path.join(appRoot, 'main.cjs'), electronHelper({
-      appConfigPath, cacheDir, userDataDir, currentVersion,
+      appConfigPath, cacheDir, userDataDir, currentVersion, userAgent: updateUserAgent,
       updaterEntryPath: updaterEntry, executorPath: path.join(path.dirname(updaterEntry), 'electronHttpExecutor.js'),
     }), 'utf8');
 
@@ -295,7 +308,7 @@ async function run() {
     assert.equal(sha512Base64(downloaded), metadata.sha512, 'Downloaded installer SHA-512 differs from the published metadata');
     const bootstrapArchitecture = assertWindowsInstaller(downloaded, downloadedName);
     process.stdout.write(JSON.stringify({
-      mode: options.github ? 'github' : 'loopback',
+      mode: options.remote ? 'remote' : 'loopback',
       config: configPath,
       source: sourceUrl ?? path.join(options.releaseDir, 'latest.yml'),
       currentVersion,

@@ -1030,7 +1030,7 @@ export class FrameStream {
   readonly #decoder: FrameDecoder;
   readonly #maxQueuedBytes: number;
   readonly #maxQueuedFrames: number;
-  readonly #maxChunkBytes: number;
+  #paused = false;
   readonly #queue: ProtocolFrame[] = [];
   #queueBytes = 0;
   readonly #waiters: Array<{ resolve(value: ProtocolFrame): void; reject(error: Error): void }> = [];
@@ -1051,23 +1051,26 @@ export class FrameStream {
         !Number.isSafeInteger(this.#maxQueuedFrames) || this.#maxQueuedFrames < 1 || this.#maxQueuedFrames > MAX_QUEUED_INVENTORY_RESPONSE_FRAMES) {
       throw new Error('reader_queue_limit_invalid');
     }
-    this.#maxChunkBytes = this.#maxQueuedBytes + 4 * this.#maxQueuedFrames;
     this.#onData = (chunk) => {
+      // After a failure or close, discard all data so the stream can drain.
+      if (this.#failure) return;
       try {
         if (this.#expectEnd) throw new Error('reader_trailing_bytes');
-        if (chunk.byteLength > this.#maxChunkBytes) throw new Error('reader_frame_queue_full');
+        // A pipe chunk can be larger than the queue limit. The decoder limits each frame
+        // (frame_too_large). Backpressure limits the queue: all frames of this chunk are queued,
+        // then the input stream is paused until the consumer takes frames.
         const decoded = this.#decoder.push(chunk);
         for (const frame of decoded) {
           const waiter = this.#waiters.shift();
           if (waiter) waiter.resolve(frame);
           else {
-            const frameBytes = Buffer.byteLength(JSON.stringify(frame));
-            if (this.#queue.length >= this.#maxQueuedFrames || this.#queueBytes + frameBytes > this.#maxQueuedBytes) {
-              throw new Error('reader_frame_queue_full');
-            }
             this.#queue.push(frame);
-            this.#queueBytes += frameBytes;
+            this.#queueBytes += Buffer.byteLength(JSON.stringify(frame));
           }
+        }
+        if (this.#queue.length >= this.#maxQueuedFrames || this.#queueBytes >= this.#maxQueuedBytes) {
+          this.#paused = true;
+          this.#stream.pause();
         }
       } catch (error) { this.#fail(error instanceof Error ? error : new Error('reader_frame_invalid')); }
     };
@@ -1088,6 +1091,11 @@ export class FrameStream {
     const queued = this.#queue.shift();
     if (queued) {
       this.#queueBytes -= Buffer.byteLength(JSON.stringify(queued));
+      // Resume the input stream when the queue is below its limits again.
+      if (this.#paused && this.#queue.length < this.#maxQueuedFrames && this.#queueBytes < this.#maxQueuedBytes) {
+        this.#paused = false;
+        this.#stream.resume();
+      }
       return Promise.resolve(queued);
     }
     if (this.#ended) return Promise.reject(new Error('reader_closed_early'));
@@ -1165,6 +1173,11 @@ export class FrameStream {
     this.#queueBytes = 0;
     while (this.#waiters.length) this.#waiters.shift()!.reject(this.#failure);
     while (this.#endWaiters.length) this.#endWaiters.shift()!.reject(this.#failure);
+    // Undo our pause so the child can write and exit. The data is discarded.
+    if (this.#paused) {
+      this.#paused = false;
+      this.#stream.resume();
+    }
   }
 
   #flushEnd(): void {

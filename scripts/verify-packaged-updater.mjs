@@ -4,7 +4,7 @@ import path from 'node:path';
 import { load, dump } from 'js-yaml';
 
 const expected = {
-  provider: 'github', owner: 'Saxo0213', repo: 'line-agent-assistant',
+  provider: 'generic', url: 'https://chat.arch-people.com/update/',
   updaterCacheDirName: '@line-agentdesktop-updater',
 };
 

@@ -26,7 +26,7 @@
 </tr>
 </table>
 
-v1.1.4 · MCP tools during OpenAI calls, one-click VB-CABLE setup in the environment check, official LINE tools for schedules and tasks, and schedule tabs with drag reorder and per-schedule models. [v1.0.597 → v1.1.4 Release notes](docs/releases/v1.1.4.md) · [v1.0.597](docs/releases/v1.0.597.md)
+v1.1.8 · Updates now come from the official site (this repository becomes private on 2026-12-19; update before then), an environment install list for Node.js, Git and VB-CABLE, and images sent with a message reach the Agent after their download. [v1.1.4 → v1.1.8 Release notes](docs/releases/v1.1.8.md) · [v1.1.4](docs/releases/v1.1.4.md)
 
 ## Installation
 

@@ -46,12 +46,17 @@ describe('JS external reader private protocol', () => {
     frames.close();
   });
 
-  it('rejects a burst that exceeds its bounded control-frame queue', async () => {
+  it('pauses the input on a burst above its bounded control-frame queue and delivers all frames in order', async () => {
     const stream = new PassThrough();
     const frames = new FrameStream(stream, FRAME_LIMITS.controlBytes);
     const frame = { version: 1, requestId: 'b'.repeat(32), sequence: 1, type: 'hello' };
     stream.write(Buffer.concat(Array.from({ length: 4 }, (_, index) => encodeFrame({ ...frame, sequence: index + 1 }, 4096))));
-    await expect(frames.next(Date.now() + 1_000)).rejects.toThrow('reader_frame_queue_full');
+    for (let sequence = 1; sequence <= 4; sequence += 1) {
+      const next = await frames.next(Date.now() + 1_000);
+      expect(next).toMatchObject({ sequence });
+      if (sequence === 1) expect(stream.isPaused()).toBe(true);
+    }
+    expect(stream.isPaused()).toBe(false);
     frames.close();
   });
 

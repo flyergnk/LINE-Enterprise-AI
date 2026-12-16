@@ -78,7 +78,7 @@ describe('Agent reply context in LINE jobs', () => {
     expect(request.prompt).toContain('有自由座嗎');
     expect(request.prompt.endsWith(SECTION)).toBe(true);
     expect(job.prompt).toBe('有自由座嗎');
-    expect(asked).toEqual([{ jobId: job.jobId, accountId: 'a', chatType: 'group', chatId: 'g', messageId: 'm-1', workspacePath: workspace, provider: 'claude' }]);
+    expect(asked).toEqual([{ jobId: job.jobId, accountId: 'a', chatType: 'group', chatId: 'g', messageId: 'm-1', workspacePath: workspace, provider: 'claude', signal: expect.any(AbortSignal) }]);
   });
 
   it('puts quoted files into the attachment section and Codex image paths, after the reply section, and removes the directory at the end', async () => {

@@ -177,7 +177,7 @@ export const JAPANESE_DESKTOP_COPY_PART9: Partial<Record<keyof typeof ENGLISH_DE
   cmdHelpAdduserGroup: 'グループ：@Agent /adduser @相手。',
   cmdHelpAdduserCode: 'コード LW-XXXXXXXX：1 対 1 は相手が入力し、グループはメイン管理者が @Agent LW-… を入力します。10 分間有効。5 回間違えるとコードは無効になります。もう一度 /adduser を実行してください。',
   cmdHelpUpdatePurpose: 'アプリを更新',
-  cmdHelpUpdateDescription: 'メイン管理者のみ、Agent アカウントとの 1 対 1 チャットで使用します。GitHub の最新バージョンを確認し、新しい版があればダウンロードしてインストールします。完了後にアプリが再起動し、Agent アカウントが結果を報告します。アプリがビジー状態の間は、アイドルになるまでインストールを待ちます。',
+  cmdHelpUpdateDescription: 'メイン管理者のみ、Agent アカウントとの 1 対 1 チャットで使用します。公式の更新元の最新バージョンを確認し、新しい版があればダウンロードしてインストールします。完了後にアプリが再起動し、Agent アカウントが結果を報告します。アプリがビジー状態の間は、アイドルになるまでインストールを待ちます。',
   cmdHelpRestartPurpose: 'アプリを再起動',
   cmdHelpRestartDescription: 'メイン管理者のみ、Agent アカウントとの 1 対 1 チャットで使用します。Agent アカウントが確認を求めます。120 秒以内に「確認」、yes、y のいずれかで返信すると再起動します。それ以外の文字はキャンセルです。アプリがビジー状態の間は、アイドルになるまで再起動を待ち、完了後に Agent アカウントが報告します。',
   cmdHelpPermissionsPurpose: '実行レベル',

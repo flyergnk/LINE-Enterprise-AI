@@ -24,6 +24,8 @@ export interface ReplyContextInput {
   provider: AgentProvider;
   /** Held messages of the same turn that have no job (image, file and so on), in message order. They get a text section and their files. */
   turnMessageIds?: readonly string[];
+  /** Aborts when the job is cancelled or the service closes. The download wait stops at once, and no file is copied after an abort. */
+  signal?: AbortSignal;
   /**
    * The Turn of a job made from a conversation Turn (agent_jobs.turn_id). The messages come from conversation_messages, not from the caller.
    * `attachCurrent`: add the files and details of the messages of this Turn, and the carried points of the previous Turn.
@@ -41,7 +43,7 @@ export interface ReplyContextInput {
 export interface ReplyContext {
   section: string;
   files: ResolvedAttachment[];
-  /** Attachments of the context that are still queued or downloading after the wait (system login only). The job waits for them (download-complete continuation). */
+  /** Attachments of the context that the automatic download path still owns after the wait (system login only; see ownedByAutomaticPath). The job waits for them (download-complete continuation). */
   pendingAttachmentIds?: string[];
 }
 export type ReplyContextResolver = (input: ReplyContextInput) => Promise<ReplyContext | null>;
@@ -53,8 +55,10 @@ export interface ReplyContextDatabase {
 export interface ReplyContextDependencies {
   database: ReplyContextDatabase;
   /** The only way to get a stored file path. This module never builds one. */
-  /** Longest wait for a quoted file that is still downloading. */
+  /** Longest wait in total for the files that the automatic download path owns. Default REPLY_DOWNLOAD_WAIT_MS. Test override. */
   downloadWaitMs?: number;
+  /** The resident option attachmentAutoAttemptLimit (the same value that the settled rule of the attachment waits gets). Default 3. */
+  attemptLimit?: () => number;
   attachments: {
     resolveReadyPath(attachmentId: string): Promise<string | null>;
     /** The automatic download path (never the manual one). Resolves true when the file is stored. */
@@ -65,7 +69,11 @@ export interface ReplyContextDependencies {
 export const REPLY_TEXT_LIMIT = 2000;
 export const REPLY_NESTED_TEXT_LIMIT = 300;
 export const REPLY_DETAIL_LIMIT = 500;
-export const REPLY_DOWNLOAD_WAIT_MS = 5_000;
+export const REPLY_DOWNLOAD_WAIT_MS = 30_000;
+/** The wait for the files of the quoted message and of the earlier Turns. It is a part of the 30 s wait, never more. */
+export const REPLY_QUOTED_DOWNLOAD_WAIT_MS = 5_000;
+/** How often the wait reads the rows again. */
+export const REPLY_DOWNLOAD_POLL_MS = 1_000;
 const TURN_HEADER = '\n\n---\n同一輪對話中，對方還傳了以下沒有文字指令的訊息（依時間順序）：\n';
 const TURN_FILES_HEADER = '\n\n---\n這一輪訊息的附件與內容（依訊息順序）：\n';
 const TURN_TEXT_HEADER = '\n\n---\n這一輪對方傳的訊息（依時間順序）：\n';
@@ -88,6 +96,10 @@ interface QuotedRow {
 }
 interface AttachmentRow {
   attachment_id: string; kind: string; name: string | null; status: string; size_bytes: string | number | null; sha256: string | null; error: string | null; system_login: boolean;
+  /** Failed attempts so far, and whether retry_after is infinity (no automatic retry). Both come from the same SELECT as the status. */
+  retry_count: string | number | null; retry_infinite: boolean | null;
+  /** True when expires_at is in the past (compared in SQL with now()). */
+  past_expiry: boolean | null;
 }
 
 const kindLabel = (kind: string): string => `[${KIND_LABELS[kind] ?? kind}]`;
@@ -148,17 +160,27 @@ export function contentDetail(row: Pick<QuotedRow, 'kind' | 'content' | 'raw'>):
 const fileLabel = (row: AttachmentRow, name: string | null, size: number | null): string =>
   `${kindLabel(row.kind)}${name ? ` ${oneLine(name)}` : ''}${size !== null && Number.isFinite(size) ? `（${humanSize(size)}）` : ''}`;
 
-/** A system-login row that is still queued or downloading shows its state. Any other row that is not ready shows 尚未下載. */
+/** The reason of a row that is not ready and that the automatic download path does not own. A row that it owns has its own line (see ownedLine). */
 const notReadyReason = (row: AttachmentRow): string => {
   if (row.status === 'queued' && row.error === 'EXTERNAL_SOURCE_DOWNLOAD_UNAVAILABLE') return '外部監控來源無法下載';
-  if (row.system_login && row.status === 'queued') return '排隊中';
-  if (row.system_login && row.status === 'downloading') return '下載中';
   return '尚未下載';
 };
 
-/** True for a row that is still queued or downloading and that the automatic download path owns. */
-const stillDownloading = (row: AttachmentRow): boolean =>
-  row.system_login && (row.status === 'queued' || row.status === 'downloading') && row.error !== 'EXTERNAL_SOURCE_DOWNLOAD_UNAVAILABLE';
+/**
+ * The ONE rule for "the automatic download path still owns this row". It is the exact complement of the settled rule of
+ * listSettledAttachmentWaits (packages/database/src/agent-attachment-waits.ts): a row is settled when it is ready, expired, or failed with
+ * `retry_count >= limit` or `retry_after = infinity`. The owned rows are the system-login rows that are queued, downloading, or failed with
+ * `retry_count < limit` and `retry_after` not infinity, and whose error is not EXTERNAL_SOURCE_DOWNLOAD_UNAVAILABLE.
+ * A row whose `expires_at` is in the past (`past_expiry`, tested in SQL) is settled, so it is never owned (the settled rule has the same test).
+ * `limit` is the resident option attachmentAutoAttemptLimit, the value that the settled rule gets from the agent service.
+ */
+const ownedByAutomaticPath = (row: AttachmentRow, limit: number): boolean =>
+  row.system_login && row.error !== 'EXTERNAL_SOURCE_DOWNLOAD_UNAVAILABLE' && row.past_expiry !== true
+  && (row.status === 'queued' || row.status === 'downloading'
+    || (row.status === 'failed' && Number(row.retry_count ?? 0) < limit && row.retry_infinite !== true));
+
+/** The prompt line of a row that the automatic path still owns after the wait. The download-complete continuation delivers the file. */
+const OWNED_NOTE = '下載中：下載完成後系統會自動通知你接續處理，不要請對方重傳';
 
 const VERIFY_FAILED = COPY_VERIFY_FAILED;
 
@@ -173,22 +195,20 @@ const QUOTED_SQL = `SELECT ${SENDER_NAME_SQL} AS sender_name, m.kind, m.text_con
    ${PEER_CONTACT_JOIN}
    WHERE m.account_id=$1 AND m.chat_type=$2 AND m.chat_id=$3 AND m.message_id=$4`;
 
-const ATTACHMENTS_SQL = `SELECT a.attachment_id, a.kind, a.name, a.status, a.size_bytes, a.sha256, a.error,
+const ATTACHMENTS_SQL = `SELECT a.attachment_id, a.kind, a.name, a.status, a.size_bytes, a.sha256, a.error, a.retry_count,
+     COALESCE(a.retry_after = 'infinity'::timestamptz, false) AS retry_infinite, COALESCE(a.expires_at <= now(), false) AS past_expiry,
      (COALESCE(la.connection_mode, 'SYSTEM_LOGIN') = 'SYSTEM_LOGIN') AS system_login
    FROM attachments a LEFT JOIN line_accounts la ON la.account_id = a.account_id
    WHERE a.account_id=$1 AND a.chat_type=$2 AND a.chat_id=$3 AND a.message_id=$4 ORDER BY a.created_at, a.attachment_id`;
 
 /** The ready attachments that a download-complete continuation job delivers (by id, scoped to the account and chat of the job). */
-const WAITED_ATTACHMENTS_SQL = `SELECT a.attachment_id, a.kind, a.name, a.status, a.size_bytes, a.sha256, a.error,
+const WAITED_ATTACHMENTS_SQL = `SELECT a.attachment_id, a.kind, a.name, a.status, a.size_bytes, a.sha256, a.error, a.retry_count,
+     COALESCE(a.retry_after = 'infinity'::timestamptz, false) AS retry_infinite, COALESCE(a.expires_at <= now(), false) AS past_expiry,
      (COALESCE(la.connection_mode, 'SYSTEM_LOGIN') = 'SYSTEM_LOGIN') AS system_login
    FROM attachments a LEFT JOIN line_accounts la ON la.account_id = a.account_id
    WHERE a.account_id=$1 AND a.chat_type=$2 AND a.chat_id=$3 AND a.attachment_id = ANY($4::uuid[]) AND a.status = 'ready'
    ORDER BY a.created_at, a.attachment_id`;
 const WAITED_HEADER = '\n\n---\n下載完成的檔案：\n';
-
-/** True for a row the automatic download path may fetch: queued, downloading or failed. External Monitor rows and expired rows never qualify. */
-const waitingForDownload = (row: AttachmentRow): boolean =>
-  row.system_login && (row.status === 'queued' || row.status === 'downloading' || row.status === 'failed') && row.error !== 'EXTERNAL_SOURCE_DOWNLOAD_UNAVAILABLE';
 
 export function createReplyContextResolver(dependencies: ReplyContextDependencies): ReplyContextResolver {
   const { database, attachments } = dependencies;
@@ -367,13 +387,54 @@ export function createReplyContextResolver(dependencies: ReplyContextDependencie
       ? (await database.query(WAITED_ATTACHMENTS_SQL, [input.accountId, input.chatType, input.chatId, [...group.attachmentIds]])).rows as AttachmentRow[]
       : (await readRows(group.messageId)).slice(0, group.maxRows ?? Number.POSITIVE_INFINITY);
     for (const group of groups) group.rows = await loadRows(group);
-    const pending = groups.flatMap((group) => group.rows.filter(waitingForDownload));
-    if (pending.length > 0 && attachments.downloadById) {
-      // Wait at most 5 seconds in total for the automatic download path, then read the rows again.
-      const signal = AbortSignal.timeout(dependencies.downloadWaitMs ?? REPLY_DOWNLOAD_WAIT_MS);
-      await Promise.allSettled(pending.map((row) => attachments.downloadById!(row.attachment_id, signal)));
-      for (const group of groups) group.rows = await loadRows(group);
+    const limit = dependencies.attemptLimit?.() ?? 3;
+    // The groups of old messages: the quoted message and the earlier Turns. All other groups hold the current messages
+    // (current Turn, turnMessageIds, and the waited group of a download-complete continuation).
+    const oldGroups = new Set<Group>([quotedGroup, ...earlierTurns.flatMap((earlier) => earlier.groups)]);
+    const owned = () => groups.flatMap((group) => group.rows.filter((row) => ownedByAutomaticPath(row, limit)));
+    // The rows that the wait counts: a row of a current group for the whole wait, a row of an old group for the first REPLY_QUOTED_DOWNLOAD_WAIT_MS only.
+    // A row whose downloadById call resolved false while the row is still queued: the claim was refused (worker unavailable, account paused,
+    // block reason). It stops counting for the wait. A failed row with a future retry_after keeps counting: the worker retry can make it ready.
+    const refused = new Set<string>();
+    const counted = (oldCounts: boolean) => groups.flatMap((group) => (oldCounts || !oldGroups.has(group))
+      ? group.rows.filter((row) => ownedByAutomaticPath(row, limit) && !(row.status === 'queued' && refused.has(row.attachment_id))) : []);
+    const pending = owned();
+    const jobSignal = input.signal;
+    if (pending.length > 0 && attachments.downloadById && !jobSignal?.aborted) {
+      // One poll loop. It calls downloadById once for each owned row and reads the rows again every poll. It ends when no counted row is owned
+      // (ready, expired, or failed with no retry left), when REPLY_DOWNLOAD_WAIT_MS pass, or at once when the job signal aborts.
+      // An old row stops counting after REPLY_QUOTED_DOWNLOAD_WAIT_MS.
+      const waitMs = dependencies.downloadWaitMs ?? REPLY_DOWNLOAD_WAIT_MS;
+      const oldWaitMs = Math.min(REPLY_QUOTED_DOWNLOAD_WAIT_MS, waitMs);
+      const pollMs = Math.max(1, Math.min(REPLY_DOWNLOAD_POLL_MS, waitMs));
+      const startedAt = Date.now();
+      const deadline = startedAt + waitMs;
+      const withJob = (wait: AbortSignal): AbortSignal => jobSignal ? AbortSignal.any([wait, jobSignal]) : wait;
+      const signal = withJob(AbortSignal.timeout(waitMs));
+      const oldSignal = withJob(AbortSignal.timeout(oldWaitMs));
+      const oldRows = new Set<AttachmentRow>(groups.flatMap((group) => oldGroups.has(group) ? group.rows : []));
+      let kicksDone = false;
+      const kicks = Promise.allSettled(pending.map((row) => Promise.resolve(attachments.downloadById!(row.attachment_id, oldRows.has(row) ? oldSignal : signal))
+        .then((stored) => { if (!stored) refused.add(row.attachment_id); }))).then(() => { kicksDone = true; });
+      let wake: () => void = () => undefined;
+      const aborted = new Promise<void>((resolve) => { wake = resolve; });
+      jobSignal?.addEventListener('abort', wake, { once: true });
+      try {
+        for (;;) {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0 || jobSignal?.aborted) break;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const sleep = new Promise<void>((resolve) => { timer = setTimeout(resolve, Math.min(pollMs, remaining)); });
+          await Promise.race([kicksDone ? sleep : Promise.race([sleep, kicks]), aborted]);
+          clearTimeout(timer);
+          if (jobSignal?.aborted) break;
+          for (const group of groups) group.rows = await loadRows(group);
+          if (counted(Date.now() - startedAt < oldWaitMs).length === 0) break;
+        }
+      } finally { jobSignal?.removeEventListener('abort', wake); }
     }
+    // A cancelled job or a closing service starts no copy step. The job start handles the cancel (the last check before the provider launch).
+    if (input.signal?.aborted) return null;
 
     const files: ResolvedAttachment[] = [];
     if (groups.some((group) => group.rows.length > 0)) {
@@ -391,7 +452,12 @@ export function createReplyContextResolver(dependencies: ReplyContextDependencie
           const lines = group.lines;
           const knownSize = row.size_bytes === null || row.size_bytes === undefined ? null : Number(row.size_bytes);
           const skip = (reason: string) => { const label = fileLabel(row, row.name, knownSize); lines.push(`${label}${label === kindLabel(row.kind) ? ' ' : ''}未附上：${reason}（attachmentId: ${row.attachment_id}）`); };
-          if (row.status !== 'ready') { skip(notReadyReason(row)); continue; }
+          if (row.status !== 'ready') {
+            // A row that the automatic path still owns: the download-complete continuation delivers the file, so the line says so.
+            if (ownedByAutomaticPath(row, limit)) lines.push(`${fileLabel(row, row.name, knownSize)} ${OWNED_NOTE}（attachmentId: ${row.attachment_id}）`);
+            else skip(notReadyReason(row));
+            continue;
+          }
           const size = Number(row.size_bytes);
           if (!Number.isFinite(size) || size < 0) { skip(VERIFY_FAILED); continue; }
           if (files.length >= AGENT_ATTACHMENT_LIMITS.maxFiles || size > AGENT_ATTACHMENT_LIMITS.maxFileBytes
@@ -415,8 +481,8 @@ export function createReplyContextResolver(dependencies: ReplyContextDependencie
       }
     }
     const quotedSection = quotedId ? `${HEADER}${quotedGroup.lines.join('\n')}` : '';
-    // Rows that are still queued or downloading after the wait: their lines name the state, and the job waits for them.
-    const pendingAttachmentIds = [...new Set(groups.flatMap((group) => group.rows.filter(stillDownloading).map((row) => row.attachment_id)))];
+    // Rows that the automatic download path still owns after the wait (same rule as the wait): their lines name the state, and the job waits for them.
+    const pendingAttachmentIds = [...new Set(groups.flatMap((group) => group.rows.filter((row) => ownedByAutomaticPath(row, limit)).map((row) => row.attachment_id)))];
     const pendingField = pendingAttachmentIds.length > 0 ? { pendingAttachmentIds } : {};
     const waitedSection = waitedGroup.lines.length > 0 ? `${WAITED_HEADER}${waitedGroup.lines.join('\n')}` : '';
     if (turn) {

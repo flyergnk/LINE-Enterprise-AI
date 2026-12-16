@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createUpdateCheckService, type AppUpdaterLike, type UpdateCheckPersisted, type UpdateCheckStore } from './update-check-service.js';
 
-const RELEASE_URL = 'https://github.com/Saxo0213/line-agent-assistant/releases/tag/v1.0.280';
-const release = () => JSON.stringify({ tag_name: 'v1.0.280', html_url: RELEASE_URL, assets: [{ name: 'LINE-Agent-Assistant-1.0.280-Setup-x64.exe' }] });
+const RELEASE_URL = 'https://chat.arch-people.com/update/1.0.280/LINE-Agent-Assistant-1.0.280-Setup-x64.exe';
+const HOME_URL = 'https://chat.arch-people.com/';
+const release = () => JSON.stringify({ version: '1.0.280', installer: 'LINE-Agent-Assistant-1.0.280-Setup-x64.exe' });
 
 function memoryStore(initial: Partial<UpdateCheckPersisted> | null = null) {
   let saved: Partial<UpdateCheckPersisted> | null = initial;
@@ -16,6 +17,7 @@ function fakeUpdater(overrides: Partial<AppUpdaterLike> = {}) {
   const updater: AppUpdaterLike = {
     autoDownload: true,
     autoInstallOnAppQuit: true,
+    setFeedURL: vi.fn(),
     checkForUpdates: vi.fn(async () => { calls.push('check'); return { isUpdateAvailable: true, updateInfo: { version: '1.0.280' } }; }),
     downloadUpdate: vi.fn(async () => { calls.push('download'); listeners.get('download-progress')?.({ percent: 42.7 }); return []; }),
     quitAndInstall: vi.fn(() => { calls.push('quitAndInstall'); }),
@@ -70,6 +72,7 @@ describe('update install', () => {
     const { service, states, prepareInstall, memory } = await build({ updater, calls, beforePrepare: (saved) => expect(saved).toMatchObject({ pendingInstallTarget: { version: '1.0.280', releaseUrl: RELEASE_URL } }) });
     await service.install();
     expect(calls).toEqual(['check', 'download', 'shutdown', 'quitAndInstall']);
+    expect(updater.setFeedURL).toHaveBeenCalledWith({ provider: 'generic', url: 'https://chat.arch-people.com/update/1.0.280/' });
     expect(updater.autoDownload).toBe(false);
     expect(updater.autoInstallOnAppQuit).toBe(false);
     expect(updater.quitAndInstall).toHaveBeenCalledWith(true, true);
@@ -94,70 +97,19 @@ describe('update install', () => {
 
     const restarted = createUpdateCheckService({ currentVersion: '1.0.280', fetch: async () => new Response('{}'), store: memory.store, openExternal });
     await restarted.start();
-    expect(restarted.state().installedNotice).toEqual({ version: '1.0.280', releaseUrl: RELEASE_URL });
+    expect(restarted.state().installedNotice).toEqual({ version: '1.0.280', releaseUrl: HOME_URL });
     await restarted.openInstalledDetails();
+    expect(openExternal).toHaveBeenCalledWith(HOME_URL);
+    restarted.stop();
+  });
+
+  it('rejects an updater version that differs from the detected version and opens the installer download', async () => {
+    const { updater } = fakeUpdater({ checkForUpdates: vi.fn(async () => ({ isUpdateAvailable: true, updateInfo: { version: '1.0.281' } })) });
+    const { service, memory, openExternal } = await build({ updater });
+    await service.install();
+    expect(updater.downloadUpdate).not.toHaveBeenCalled();
+    expect(memory.saved).toMatchObject({ pendingInstallTarget: null });
     expect(openExternal).toHaveBeenCalledWith(RELEASE_URL);
-    restarted.stop();
-  });
-
-  it('resolves updater version B to B release URL before download despite cached A and later check C', async () => {
-    const releaseBUrl = 'https://github.com/Saxo0213/line-agent-assistant/releases/tag/v1.0.281';
-    const releaseCUrl = 'https://github.com/Saxo0213/line-agent-assistant/releases/tag/v1.0.282';
-    let latestBody = release();
-    const fetch = async (url: string) => new Response(url.endsWith('/releases/tags/v1.0.281')
-      ? JSON.stringify({ tag_name: 'v1.0.281', html_url: releaseBUrl, assets: [{ name: 'LINE-Agent-Assistant-1.0.281-Setup-x64.exe' }] })
-      : latestBody, { status: 200 });
-    let finishDownload!: () => void;
-    const download = new Promise<unknown>((resolve) => { finishDownload = () => resolve([]); });
-    const { updater } = fakeUpdater({ checkForUpdates: vi.fn(async () => ({ isUpdateAvailable: true, updateInfo: { version: '1.0.281' } })), downloadUpdate: vi.fn(() => download) });
-    const { service, memory, openExternal } = await build({ updater, fetch });
-    const installing = service.install();
-    await vi.waitFor(() => expect(updater.downloadUpdate).toHaveBeenCalledTimes(1));
-    latestBody = JSON.stringify({ tag_name: 'v1.0.282', html_url: releaseCUrl, assets: [{ name: 'LINE-Agent-Assistant-1.0.282-Setup-x64.exe' }] });
-    await service.checkNow();
-    finishDownload();
-    await installing;
-    expect(memory.saved).toMatchObject({ latestVersion: '1.0.282', pendingInstallTarget: { version: '1.0.281', releaseUrl: releaseBUrl } });
-    service.stop();
-
-    const restarted = createUpdateCheckService({ currentVersion: '1.0.281', fetch: async () => new Response('{}'), store: memory.store, openExternal });
-    await restarted.start();
-    expect(restarted.state().installedNotice).toEqual({ version: '1.0.281', releaseUrl: releaseBUrl });
-    await restarted.openInstalledDetails();
-    expect(openExternal).toHaveBeenCalledWith(releaseBUrl);
-    restarted.stop();
-  });
-
-  it('resolves an unprefixed target tag after the v-prefixed lookup misses', async () => {
-    const releaseBUrl = 'https://github.com/Saxo0213/line-agent-assistant/releases/tag/1.0.281';
-    const fetch = async (url: string) => {
-      if (url.endsWith('/releases/tags/v1.0.281')) return new Response('', { status: 404 });
-      if (url.endsWith('/releases/tags/1.0.281')) return new Response(JSON.stringify({ tag_name: '1.0.281', html_url: releaseBUrl }), { status: 200 });
-      return new Response(release(), { status: 200 });
-    };
-    const { updater } = fakeUpdater({ checkForUpdates: vi.fn(async () => ({ isUpdateAvailable: true, updateInfo: { version: '1.0.281' } })) });
-    const { service, memory, openExternal } = await build({ updater, fetch });
-    await service.install();
-    expect(memory.saved).toMatchObject({ pendingInstallTarget: { version: '1.0.281', releaseUrl: releaseBUrl } });
-    service.stop();
-
-    const restarted = createUpdateCheckService({ currentVersion: '1.0.281', fetch: async () => new Response('{}'), store: memory.store, openExternal });
-    await restarted.start();
-    await restarted.openInstalledDetails();
-    expect(openExternal).toHaveBeenCalledWith(releaseBUrl);
-    restarted.stop();
-  });
-
-  it('uses the cached unprefixed tag spelling for the trusted fallback when both lookups fail', async () => {
-    const cachedAUrl = 'https://github.com/Saxo0213/line-agent-assistant/releases/tag/1.0.280';
-    const releaseBUrl = 'https://github.com/Saxo0213/line-agent-assistant/releases/tag/1.0.281';
-    const fetch = async (url: string) => url.includes('/releases/tags/')
-      ? new Response('', { status: 404 })
-      : new Response(JSON.stringify({ tag_name: '1.0.280', html_url: cachedAUrl, assets: [{ name: 'LINE-Agent-Assistant-1.0.280-Setup-x64.exe' }] }), { status: 200 });
-    const { updater } = fakeUpdater({ checkForUpdates: vi.fn(async () => ({ isUpdateAvailable: true, updateInfo: { version: '1.0.281' } })) });
-    const { service, memory } = await build({ updater, fetch });
-    await service.install();
-    expect(memory.saved).toMatchObject({ pendingInstallTarget: { version: '1.0.281', releaseUrl: releaseBUrl } });
     service.stop();
   });
 
@@ -354,7 +306,7 @@ describe('LINE update command', () => {
   });
 
   it('reports up to date, a failed check with its real error, and the development build', async () => {
-    const upToDate = await build({ updater: fakeUpdater().updater, fetch: async () => new Response(JSON.stringify({ tag_name: 'v1.0.279', html_url: RELEASE_URL, assets: [{ name: 'x-Setup-x64.exe' }] }), { status: 200 }) });
+    const upToDate = await build({ updater: fakeUpdater().updater, fetch: async () => new Response(JSON.stringify({ version: '1.0.279', installer: 'x-Setup-x64.exe' }), { status: 200 }) });
     expect(await run(upToDate.service)).toEqual([{ kind: 'upToDate', current: '1.0.279' }]);
     upToDate.service.stop();
 

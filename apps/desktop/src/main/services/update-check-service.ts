@@ -1,15 +1,30 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { isTrustedReleaseUrl, UPDATE_RELEASES_FALLBACK_URL, UPDATE_RELEASES_URL_PREFIX, UPDATE_REPO_NAME, UPDATE_REPO_OWNER, type UpdateCheckState } from '../../update-check-protocol.js';
+import {
+  isInstallerFileName, isTrustedReleaseUrl, isUpdateFileUrl, UPDATE_INFO_URL, UPDATE_SITE_HOME_URL, UPDATE_USER_AGENT, updateInstallerUrl, updateVersionFolderUrl, type UpdateCheckState,
+} from '../../update-check-protocol.js';
 
-export const UPDATE_CHECK_API_URL = `https://api.github.com/repos/${UPDATE_REPO_OWNER}/${UPDATE_REPO_NAME}/releases/latest`;
-const releaseApiUrlForTag = (tag: string) => `https://api.github.com/repos/${UPDATE_REPO_OWNER}/${UPDATE_REPO_NAME}/releases/tags/${tag}`;
+export const UPDATE_CHECK_INFO_URL = UPDATE_INFO_URL;
+
+/**
+ * Strict reader of `update.json`. The body must be a JSON object with a string `version` (`x.y.z`, optional leading `v`) and a string `installer`.
+ * Unknown keys are ignored. The version folder is always derived from `version`; no folder or path is read from the JSON.
+ * Returns `installer` as null when it is not a plain installer file name (the update is then not available).
+ */
+export function parseUpdateInfo(text: string): { version: string; installer: string | null } {
+  const body: unknown = JSON.parse(text);
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new Error('invalid update info');
+  const { version, installer } = body as { version?: unknown; installer?: unknown };
+  const parsed = parseReleaseVersion(version);
+  if (!parsed) throw new Error('invalid update version');
+  if (typeof installer !== 'string') throw new Error('invalid update installer');
+  return { version: parsed.join('.'), installer: isInstallerFileName(installer) ? installer : null };
+}
 export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const UPDATE_CHECK_STARTUP_DELAY_MS = 60 * 1000;
 export const UPDATE_CHECK_ENABLE_DELAY_MS = 3 * 1000;
 export const UPDATE_CHECK_TIMEOUT_MS = 15 * 1000;
 export const UPDATE_CHECK_MAX_BYTES = 1024 * 1024;
-const INSTALLER_ASSET = /Setup-x64\.exe$/;
 
 type Triple = readonly [number, number, number];
 
@@ -93,6 +108,8 @@ export const DEFAULT_PERSISTED: UpdateCheckPersisted = { enabled: true, autoInst
 export type AppUpdaterLike = {
   autoDownload: boolean;
   autoInstallOnAppQuit: boolean;
+  /** Points the updater at the folder of one version before each check. */
+  setFeedURL?(options: { provider: 'generic'; url: string }): void;
   checkForUpdates(): Promise<{ isUpdateAvailable?: boolean; updateInfo?: { version?: string } } | null>;
   downloadUpdate(): Promise<unknown>;
   quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void;
@@ -284,18 +301,19 @@ export function createUpdateCheckService(options: Options) {
 
   /** Asks electron-updater for the target build and validates it against the checked release. Throws when the build cannot be installed. */
   async function resolveInstallTarget(): Promise<{ target: AppUpdaterLike; installerTarget: { readonly version: string; readonly releaseUrl: string } }> {
+    // The expected version is the one of the last detection; the updater must not install any other version.
+    const installerVersion = parseReleaseVersion(persisted.latestVersion)?.join('.');
+    const releaseUrl = persisted.releaseUrl;
+    if (!installerVersion || !current || !isNewerVersion(parseReleaseVersion(installerVersion)!, current)
+      || !isUpdateFileUrl(releaseUrl) || !releaseUrl.startsWith(updateVersionFolderUrl(installerVersion))) throw new Error('invalid installer target');
     const target = ensureUpdater();
+    if (typeof target.setFeedURL !== 'function') throw new Error('updater cannot set the feed URL');
+    target.setFeedURL({ provider: 'generic', url: updateVersionFolderUrl(installerVersion) });
     const result = await target.checkForUpdates();
-    // Releases without latest.yml reject here (404); an updater that sees no newer build resolves without an update.
+    // A folder without latest.yml rejects here (404); an updater that sees no newer build resolves without an update.
     if (!result || result.isUpdateAvailable === false) throw new Error('no updater metadata');
     const updaterVersion = parseReleaseVersion(result.updateInfo?.version);
-    if (result.updateInfo?.version !== undefined && (!updaterVersion || !current || !isNewerVersion(updaterVersion, current))) throw new Error('invalid updater target');
-    const installerVersion = updaterVersion?.join('.') ?? persisted.latestVersion;
-    const installerParsed = parseReleaseVersion(installerVersion);
-    if (!installerVersion || !installerParsed || !current || !isNewerVersion(installerParsed, current)
-      || !isTrustedReleaseUrl(persisted.releaseUrl)) throw new Error('invalid installer target');
-    const releaseUrl = await resolveReleaseUrl(installerVersion);
-    if (!isTrustedReleaseUrl(releaseUrl)) throw new Error('invalid installer release URL');
+    if (updaterVersion?.join('.') !== installerVersion) throw new Error('invalid updater target');
     return { target, installerTarget: Object.freeze({ version: installerVersion, releaseUrl }) };
   }
 
@@ -441,56 +459,19 @@ export function createUpdateCheckService(options: Options) {
     const controller = new AbortController();
     const abort = setTimeout(() => controller.abort(), UPDATE_CHECK_TIMEOUT_MS);
     try {
-      const response = await options.fetch(UPDATE_CHECK_API_URL, {
-        headers: { Accept: 'application/vnd.github+json', 'User-Agent': options.userAgent ?? 'LINE-Agent-Assistant-UpdateCheck' },
+      const response = await options.fetch(UPDATE_CHECK_INFO_URL, {
+        headers: { Accept: 'application/json', 'User-Agent': options.userAgent ?? UPDATE_USER_AGENT },
         signal: controller.signal,
       });
       if (!response.ok) throw new Error(`status ${response.status}`);
-      const body: unknown = JSON.parse(await readCappedText(response));
-      if (typeof body !== 'object' || body === null) throw new Error('invalid release');
-      const release = body as { tag_name?: unknown; html_url?: unknown; assets?: unknown };
-      const latest = parseReleaseVersion(release.tag_name);
-      if (!latest) throw new Error('invalid tag');
-      const hasInstaller = Array.isArray(release.assets)
-        && release.assets.some((asset) => typeof asset === 'object' && asset !== null && typeof (asset as { name?: unknown }).name === 'string' && INSTALLER_ASSET.test((asset as { name: string }).name));
+      const info = parseUpdateInfo(await readCappedText(response));
+      const available = info.installer !== null && isNewerVersion(parseReleaseVersion(info.version)!, current);
       return {
-        version: latest.join('.'),
-        url: isTrustedReleaseUrl(release.html_url) ? release.html_url : UPDATE_RELEASES_FALLBACK_URL,
-        available: hasInstaller && isNewerVersion(latest, current),
+        version: info.version,
+        url: available ? updateInstallerUrl(info.version, info.installer!) : UPDATE_SITE_HOME_URL,
+        available,
       };
     } finally { clearTimeout(abort); }
-  }
-
-  async function resolveReleaseUrl(version: string): Promise<string> {
-    const tagVersion = (url: unknown) => {
-      if (!isTrustedReleaseUrl(url)) return null;
-      const suffix = url.slice(UPDATE_RELEASES_URL_PREFIX.length);
-      return suffix.startsWith('tag/') ? parseReleaseVersion(suffix.slice(4))?.join('.') ?? null : null;
-    };
-    const cachedVersion = parseReleaseVersion(persisted.latestVersion)?.join('.');
-    if (cachedVersion === version && tagVersion(persisted.releaseUrl) === version) return persisted.releaseUrl!;
-    const cachedTag = isTrustedReleaseUrl(persisted.releaseUrl)
-      ? persisted.releaseUrl.slice(UPDATE_RELEASES_URL_PREFIX.length) : '';
-    const fallbackPrefix = cachedTag.startsWith('tag/v') ? 'v' : '';
-    const fallback = `${UPDATE_RELEASES_URL_PREFIX}tag/${fallbackPrefix}${version}`;
-    for (const tag of [`v${version}`, version]) {
-      const controller = new AbortController();
-      const abort = setTimeout(() => controller.abort(), UPDATE_CHECK_TIMEOUT_MS);
-      try {
-        const response = await options.fetch(releaseApiUrlForTag(tag), {
-          headers: { Accept: 'application/vnd.github+json', 'User-Agent': options.userAgent ?? 'LINE-Agent-Assistant-UpdateCheck' },
-          signal: controller.signal,
-        });
-        if (!response.ok) continue;
-        const body: unknown = JSON.parse(await readCappedText(response));
-        if (typeof body !== 'object' || body === null) continue;
-        const release = body as { tag_name?: unknown; html_url?: unknown };
-        if (parseReleaseVersion(release.tag_name)?.join('.') !== version || tagVersion(release.html_url) !== version) continue;
-        return release.html_url as string;
-      } catch { /* Try the other supported tag spelling, then use the trusted version-specific fallback. */ }
-      finally { clearTimeout(abort); }
-    }
-    return fallback;
   }
 
   async function check(): Promise<UpdateCheckState> {
@@ -581,6 +562,8 @@ export function createUpdateCheckService(options: Options) {
       if (started) return state();
       started = true;
       const saved = await options.store.load().catch(() => null);
+      /** True when an old state (untrusted URL, such as GitHub) said an update was available; used for the one "installed" notice below. */
+      let legacyAvailable = false;
       if (saved) {
         persisted = {
           enabled: typeof saved.enabled === 'boolean' ? saved.enabled : true,
@@ -589,24 +572,33 @@ export function createUpdateCheckService(options: Options) {
           lastCheckFailed: saved.lastCheckFailed === true,
           latestVersion: typeof saved.latestVersion === 'string' && parseReleaseVersion(saved.latestVersion) ? saved.latestVersion : null,
           releaseUrl: isTrustedReleaseUrl(saved.releaseUrl) ? saved.releaseUrl : null,
-          available: saved.available === true,
+          available: saved.available === true && isTrustedReleaseUrl(saved.releaseUrl),
           ignoredVersion: typeof saved.ignoredVersion === 'string' && parseReleaseVersion(saved.ignoredVersion) ? saved.ignoredVersion : null,
+          // A stored URL that the official-site rule does not trust (for example an old GitHub URL) becomes the site home; it is never opened.
           pendingInstallTarget: saved.pendingInstallTarget && typeof saved.pendingInstallTarget === 'object'
-            && parseReleaseVersion(saved.pendingInstallTarget.version) && isTrustedReleaseUrl(saved.pendingInstallTarget.releaseUrl)
-            ? { version: parseReleaseVersion(saved.pendingInstallTarget.version)!.join('.'), releaseUrl: saved.pendingInstallTarget.releaseUrl } : null,
+            && parseReleaseVersion(saved.pendingInstallTarget.version)
+            ? { version: parseReleaseVersion(saved.pendingInstallTarget.version)!.join('.'),
+              releaseUrl: isTrustedReleaseUrl(saved.pendingInstallTarget.releaseUrl) ? saved.pendingInstallTarget.releaseUrl : UPDATE_SITE_HOME_URL } : null,
           installedNotice: saved.installedNotice && typeof saved.installedNotice === 'object'
-            && parseReleaseVersion(saved.installedNotice.version) && isTrustedReleaseUrl(saved.installedNotice.releaseUrl)
-            ? { version: parseReleaseVersion(saved.installedNotice.version)!.join('.'), releaseUrl: saved.installedNotice.releaseUrl } : null,
+            && parseReleaseVersion(saved.installedNotice.version)
+            ? { version: parseReleaseVersion(saved.installedNotice.version)!.join('.'), releaseUrl: UPDATE_SITE_HOME_URL } : null,
           autoInstallFrom: typeof saved.autoInstallFrom === 'string' && parseReleaseVersion(saved.autoInstallFrom) ? saved.autoInstallFrom : null,
           lineCommand: parseLineNotice(saved.lineCommand),
           lastRunVersion: typeof saved.lastRunVersion === 'string' && parseReleaseVersion(saved.lastRunVersion) ? saved.lastRunVersion : null,
           adminNotice: typeof saved.adminNotice === 'string' && parseReleaseVersion(saved.adminNotice) ? saved.adminNotice : null,
         };
         if (!persisted.latestVersion) persisted.available = false;
+        // Legacy check result with an untrusted URL: use the site home and check again soon.
+        if (typeof saved.releaseUrl === 'string' && !isTrustedReleaseUrl(saved.releaseUrl)) {
+          legacyAvailable = saved.available === true && persisted.latestVersion !== null;
+          persisted.releaseUrl = UPDATE_SITE_HOME_URL;
+          persisted.available = false;
+          persisted.lastCheckedAt = null;
+        }
       }
       if (persisted.pendingInstallTarget) {
         if (current && parseReleaseVersion(persisted.pendingInstallTarget.version)?.join('.') === current.join('.')) {
-          persisted.installedNotice = persisted.pendingInstallTarget;
+          persisted.installedNotice = { version: persisted.pendingInstallTarget.version, releaseUrl: UPDATE_SITE_HOME_URL };
           // An automatic install is recorded once, at the first start of the new version.
           if (persisted.autoInstallFrom) emitAuto({ phase: 'installed', version: current.join('.'), fromVersion: persisted.autoInstallFrom });
         }
@@ -619,9 +611,9 @@ export function createUpdateCheckService(options: Options) {
         : options.packaged === true && current && persisted.adminNotice === current.join('.') ? persisted.adminNotice : null;
       // A command install that did not reach its target version leaves no "updated" notice.
       if (persisted.lineCommand && (!current || persisted.lineCommand.version !== current.join('.'))) persisted.lineCommand = null;
-      if (!persisted.installedNotice && persisted.available && current && parseReleaseVersion(persisted.latestVersion)?.join('.') === current.join('.')
+      if (!persisted.installedNotice && (persisted.available || legacyAvailable) && current && parseReleaseVersion(persisted.latestVersion)?.join('.') === current.join('.')
         && isTrustedReleaseUrl(persisted.releaseUrl)) {
-        persisted.installedNotice = { version: current.join('.'), releaseUrl: persisted.releaseUrl! };
+        persisted.installedNotice = { version: current.join('.'), releaseUrl: UPDATE_SITE_HOME_URL };
       }
       const latest = parseReleaseVersion(persisted.latestVersion);
       if (!latest || !current || !isNewerVersion(latest, current)) persisted.available = false;

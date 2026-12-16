@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  createUpdateCheckService, decideUpdateAdminNotice, DEFAULT_PERSISTED, isNewerVersion, parseReleaseVersion, UPDATE_CHECK_API_URL, UPDATE_CHECK_ENABLE_DELAY_MS,
+  createUpdateCheckService, decideUpdateAdminNotice, DEFAULT_PERSISTED, isNewerVersion, parseReleaseVersion, UPDATE_CHECK_INFO_URL, UPDATE_CHECK_ENABLE_DELAY_MS,
   UPDATE_CHECK_INTERVAL_MS, UPDATE_CHECK_MAX_BYTES, UPDATE_CHECK_STARTUP_DELAY_MS, type UpdateCheckPersisted, type UpdateCheckStore,
 } from './update-check-service.js';
 
-const RELEASE_URL = 'https://github.com/Saxo0213/line-agent-assistant/releases/tag/v1.0.280';
+const RELEASE_URL = 'https://chat.arch-people.com/update/1.0.280/LINE-Agent-Assistant-1.0.280-Setup-x64.exe';
+const HOME_URL = 'https://chat.arch-people.com/';
 const release = (patch: Record<string, unknown> = {}) => JSON.stringify({
-  tag_name: 'v1.0.280', html_url: RELEASE_URL, assets: [{ name: 'LINE-Agent-Assistant-1.0.280-Setup-x64.exe' }, { name: 'SHA256SUMS' }], ...patch,
+  version: '1.0.280', installer: 'LINE-Agent-Assistant-1.0.280-Setup-x64.exe', ...patch,
 });
 const jsonResponse = (body: string, init: ResponseInit = {}) => new Response(body, { status: 200, ...init });
 
@@ -92,8 +93,8 @@ describe('update check service', () => {
     await service.start();
     await service.checkNow();
     const [url, init] = fetch.mock.calls[0]!;
-    expect(url).toBe(UPDATE_CHECK_API_URL);
-    expect(init.headers.Accept).toBe('application/vnd.github+json');
+    expect(url).toBe(UPDATE_CHECK_INFO_URL);
+    expect(init.headers.Accept).toBe('application/json');
     expect(init.headers['User-Agent']).toBeTruthy();
     expect(Object.keys(init.headers).map((name) => name.toLowerCase())).not.toContain('authorization');
     service.stop();
@@ -109,10 +110,10 @@ describe('update check service', () => {
   });
 
   it.each([
-    ['same version', { tag_name: '1.0.275' }],
-    ['older version', { tag_name: 'v1.0.9' }],
-    ['no installer asset', { assets: [{ name: 'SHA256SUMS' }, { name: 'LINE-Agent-Assistant-1.0.280-win.zip' }] }],
-    ['no assets', { assets: undefined }],
+    ['same version', { version: '1.0.275' }],
+    ['older version', { version: 'v1.0.9' }],
+    ['no installer file', { installer: 'LINE-Agent-Assistant-1.0.280-win.zip' }],
+    ['installer with a path', { installer: '../x/LINE-Agent-Assistant-1.0.280-Setup-x64.exe' }],
   ])('does not report an update for %s', async (_label, patch) => {
     const { service } = build({ body: () => jsonResponse(release(patch)) });
     await service.start();
@@ -124,7 +125,7 @@ describe('update check service', () => {
 
   it('marks the check failed for malformed tags, bad status, invalid JSON and network errors', async () => {
     const bodies: Array<() => Response | Promise<Response>> = [
-      () => jsonResponse(release({ tag_name: 'nightly' })),
+      () => jsonResponse(release({ version: 'nightly' })),
       () => jsonResponse('{}', { status: 403 }),
       () => jsonResponse('not json'),
       () => { throw new Error('offline'); },
@@ -217,8 +218,8 @@ describe('update check service', () => {
       lastCheckedAt: new Date().toISOString() };
     const { service, memory } = build({ initial, version: '1.0.275' });
     const state = await service.start();
-    expect(state).toMatchObject({ available: false, installedNotice: { version: '1.0.275', releaseUrl: RELEASE_URL } });
-    expect(memory.saved).toMatchObject({ available: false, installedNotice: { version: '1.0.275', releaseUrl: RELEASE_URL } });
+    expect(state).toMatchObject({ available: false, installedNotice: { version: '1.0.275', releaseUrl: HOME_URL } });
+    expect(memory.saved).toMatchObject({ available: false, installedNotice: { version: '1.0.275', releaseUrl: HOME_URL } });
     service.stop();
   });
 
@@ -228,7 +229,7 @@ describe('update check service', () => {
     const { service, memory, openExternal } = build({ initial, version: '1.0.275' });
     await service.start();
     expect(await service.openInstalledDetails()).toMatchObject({ installedNotice: null });
-    expect(openExternal).toHaveBeenCalledWith(RELEASE_URL);
+    expect(openExternal).toHaveBeenCalledWith(HOME_URL);
     expect(memory.saved).toMatchObject({ installedNotice: null });
     service.stop();
     const restarted = build({ initial: memory.saved, version: '1.0.275' });
@@ -250,7 +251,7 @@ describe('update check service', () => {
     const store: UpdateCheckStore = { load: async () => initial, save: async () => { throw new Error('disk full'); } };
     const service = createUpdateCheckService({ currentVersion: '1.0.275', fetch: async () => jsonResponse(release()), store, openExternal: () => undefined });
     await service.start();
-    expect(await service.openInstalledDetails()).toMatchObject({ installedNotice: { version: '1.0.275', releaseUrl: RELEASE_URL } });
+    expect(await service.openInstalledDetails()).toMatchObject({ installedNotice: { version: '1.0.275', releaseUrl: HOME_URL } });
     service.stop();
   });
 
@@ -316,13 +317,20 @@ describe('update check service', () => {
     expect(trusted.openExternal).toHaveBeenCalledWith(RELEASE_URL);
     trusted.service.stop();
 
-    const hostile = build({ body: () => jsonResponse(release({ html_url: 'https://evil.example/releases/x' })) });
+    const hostile = build({ body: () => jsonResponse(release({ installer: 'https://evil.example/Setup-x64.exe' })) });
     await hostile.service.start();
     await hostile.service.checkNow();
-    expect(hostile.service.state().releaseUrl).toBe('https://github.com/Saxo0213/line-agent-assistant/releases/latest');
-    await hostile.service.openReleasePage();
-    expect(hostile.openExternal).toHaveBeenCalledWith('https://github.com/Saxo0213/line-agent-assistant/releases/latest');
+    expect(hostile.service.state()).toMatchObject({ available: false, releaseUrl: HOME_URL });
+    expect(await hostile.service.openReleasePage()).toBe(false);
+    expect(hostile.openExternal).not.toHaveBeenCalled();
     hostile.service.stop();
+
+    const legacy = build({ initial: { ...DEFAULT_PERSISTED, available: true, latestVersion: '1.0.280', releaseUrl: 'https://github.com/Saxo0213/line-agent-assistant/releases/tag/v1.0.280',
+      installedNotice: { version: '1.0.275', releaseUrl: 'https://github.com/Saxo0213/line-agent-assistant/releases/tag/v1.0.275' }, lastCheckedAt: new Date().toISOString() } });
+    await legacy.service.start();
+    expect(legacy.service.state()).toMatchObject({ available: false, releaseUrl: HOME_URL, installedNotice: { releaseUrl: HOME_URL } });
+    expect(await legacy.service.openReleasePage()).toBe(false);
+    legacy.service.stop();
 
     const tampered = build({ initial: { ...DEFAULT_PERSISTED, available: true, latestVersion: '1.0.280', releaseUrl: 'https://evil.example/x', lastCheckedAt: new Date().toISOString() } });
     await tampered.service.start();

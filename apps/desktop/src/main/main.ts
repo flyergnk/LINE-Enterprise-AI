@@ -702,6 +702,8 @@ async function createWindow(setupOnly = false) {
       const health = await environmentBridge.health('agy');
       return { installed: health.installed, version: 'version' in health ? health.version : null };
     },
+    fetchManifest: (url, init) => net.fetch(url, init),
+    onManifestDiagnostic: (reason) => console.warn(JSON.stringify({ event: 'tools_manifest', reason })),
     openExternal: (url) => shell.openExternal(url),
     onChange: () => { if (window && !window.isDestroyed()) window.webContents.send(ENVIRONMENT_CHECK_CHANGED_CHANNEL); },
   });
